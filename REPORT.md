@@ -269,3 +269,351 @@ efficiency**, not wall-clock: at n = 32, B3 reaches real-only's best risk after
 *total* gradient evaluations. If real-data access, not compute, is the binding
 constraint, that is the shape of the win — and it is a win obtained from the
 synthetic input marginal alone.
+
+## 6. Main results (evaluation seeds, 5 seeds, held-out data seed)
+
+All 29 configurations below share one architecture, one initialisation scheme,
+one data-generating pipeline and the same five seeds (0–4). Hyper-parameters
+were selected on development seeds 100/101 at development data seeds only; the
+test set was never used for any selection decision. `excess_risk` is the
+analytic `E||v_θ − v*||²` and is the primary metric; `test_fm` is the raw
+flow-matching loss on 100 000 held-out points (irreducible floor ≈ 7.4109).
+
+Mean ± s.d. over 5 seeds, sorted by excess risk:
+
+| Method | Excess risk | Test FM loss | SWD | Mode TV | Missing-mode mass | Modes recovered | Wall (s) | FLOPs |
+|---|---|---|---|---|---|---|---|---|
+| real-only, batch 1024 | **0.0892 ± 0.0027** | 7.4994 ± 0.008 | 0.1005 | 0.0407 | 0.3764 | 8.0 | 45.3 | 2.08e12 |
+| real-only, 40 000 steps | 0.1040 ± 0.0056 | 7.5197 ± 0.006 | 0.1030 | 0.0373 | 0.3839 | 8.0 | 168.3 | 1.04e12 |
+| real-only, 30 000 steps | 0.1082 ± 0.0067 | 7.5206 ± 0.005 | 0.1177 | 0.0430 | 0.3667 | 8.0 | 129.6 | 7.79e11 |
+| real-only, batch 512 | 0.1157 ± 0.0149 | 7.5266 ± 0.016 | 0.1166 | 0.0398 | 0.3823 | 8.0 | 44.6 | 1.04e12 |
+| real-only, 20 000 steps | 0.1414 ± 0.0140 | 7.5557 ± 0.018 | 0.1333 | 0.0475 | 0.3644 | 8.0 | 87.5 | 5.19e11 |
+| real–real T³ (baseline 5) | 0.1430 ± 0.0160 | 7.5556 ± 0.016 | 0.1244 | 0.0410 | 0.3765 | 8.0 | 74.6 | 2.60e11 |
+| real-only, SGD | 0.1517 ± 0.0184 | 7.5655 ± 0.024 | 0.1307 | 0.0468 | 0.3814 | 8.0 | 92.8 | 1.04e12 |
+| A3, **real** curvature (control) | 0.1577 ± 0.0245 | 7.5672 ± 0.028 | 0.1279 | 0.0479 | 0.3784 | 8.0 | 113.9 | 7.79e11 |
+| **A3, synthetic curvature** | 0.1594 ± 0.0167 | 7.5718 ± 0.015 | 0.1208 | 0.0467 | 0.3672 | 8.0 | 119.1 | 7.79e11 |
+| **C2, learnable λ on gradient** | 0.1601 ± 0.0157 | 7.5723 ± 0.016 | 0.1330 | 0.0467 | 0.3527 | 8.0 | 91.0 | 7.79e11 |
+| real-only, pooled real (baseline 7) | 0.1612 ± 0.0140 | 7.5734 ± 0.019 | 0.1400 | 0.0518 | 0.3788 | 8.0 | 44.5 | 2.60e11 |
+| **C2, learnable λ on 2nd moments** | 0.1631 ± 0.0110 | 7.5735 ± 0.009 | 0.1037 | 0.0412 | 0.3691 | 8.0 | 81.9 | 7.79e11 |
+| B3, **real** curvature (control) | 0.1646 ± 0.0142 | 7.5752 ± 0.017 | 0.1213 | 0.0505 | 0.3842 | 8.0 | 147.5 | 1.30e12 |
+| **real-only (reference baseline 1)** | 0.1647 ± 0.0114 | 7.5760 ± 0.009 | 0.1140 | 0.0427 | 0.3691 | 8.0 | 45.0 | 2.60e11 |
+| synth pretrain + real finetune | 0.1648 ± 0.0077 | 7.5768 ± 0.004 | 0.1272 | 0.0503 | 0.3816 | 8.0 | 44.4 | 2.60e11 |
+| **B3, synthetic curvature, K=8** | 0.1663 ± 0.0108 | 7.5779 ± 0.008 | 0.1174 | 0.0440 | 0.3696 | 8.0 | 244.8 | 2.34e12 |
+| A3, **random** curvature (control) | 0.1664 ± 0.0145 | 7.5763 ± 0.016 | 0.1224 | 0.0485 | 0.3845 | 8.0 | 114.5 | 7.79e11 |
+| **B2, centred synthetic statistics** | 0.1674 ± 0.0117 | 7.5795 ± 0.010 | 0.1195 | 0.0454 | 0.3692 | 8.0 | 74.6 | 5.19e11 |
+| **B1, synthetic Adam 2nd moments** | 0.1677 ± 0.0098 | 7.5803 ± 0.007 | 0.1164 | 0.0471 | 0.3669 | 8.0 | 66.5 | 5.19e11 |
+| **A2, real-anchored synthetic trial** | 0.1688 ± 0.0175 | 7.5816 ± 0.017 | 0.1209 | 0.0434 | 0.3750 | 8.0 | 88.4 | 7.79e11 |
+| **B4, control variate (new)** | 0.1697 ± 0.0166 | 7.5793 ± 0.017 | **0.0969** | **0.0350** | 0.3680 | 8.0 | 104.5 | 2.60e12 |
+| **A1, synthetic trial / real gradient** | 0.1819 ± 0.0128 | 7.5930 ± 0.014 | 0.1058 | 0.0338 | 0.3736 | 8.0 | 63.5 | 5.19e11 |
+| C1 control: real-only LR line search | 0.1906 ± 0.0109 | 7.5991 ± 0.012 | 0.1092 | 0.0407 | 0.3660 | 8.0 | 95.6 | 6.06e11 |
+| real-only, 5 000 steps | 0.1933 ± 0.0190 | 7.6038 ± 0.019 | 0.1306 | 0.0563 | 0.3740 | 8.0 | 22.7 | 1.30e11 |
+| B3, SGD outer | 0.1950 ± 0.0143 | 7.6044 ± 0.017 | 0.1335 | 0.0534 | 0.3688 | 8.0 | 235.0 | 2.34e12 |
+| **C1, validation-guided selection** | 0.2006 ± 0.0069 | 7.6106 ± 0.008 | 0.1287 | 0.0530 | 0.3800 | 8.0 | 132.9 | 1.13e12 |
+| **direct mixing, λ = 0.25** | 0.2185 ± 0.0273 | 7.6337 ± 0.029 | 0.3426 | 0.1022 | **0.2759** | 8.0 | 71.3 | 5.19e11 |
+| **C3, mode-aware oracle ablation** | 0.6580 ± 0.3677 | 8.0664 ± 0.406 | 0.2770 | 0.1800 | **0.2708** | 8.0 | 287.8 | 1.90e12 |
+| **synthetic-only** | 10.1601 ± 0.4909 | 17.5240 ± 0.546 | 1.2764 | 0.3750 | **0.0000** | **5.0** | 42.9 | 2.60e11 |
+
+Bold method names are the proposed methods; the others are the required
+baselines and controls.
+
+### Which methods beat the real-only baseline?
+
+Against the matched-configuration real-only reference (0.1647 ± 0.0114), four
+proposed methods are nominally ahead: A3 (0.1594), C2-gradient (0.1601),
+C2-moments (0.1631) and B3-real-curvature (0.1646). **None of these gaps is
+significant**: all are smaller than one standard deviation across seeds, and
+A3's two safety controls bracket it on both sides — A3 with curvature from a
+*second real minibatch* is better (0.1577) and A3 with a *random* direction is
+statistically indistinguishable (0.1664 ± 0.0145). A paired comparison over
+shared seeds does not rescue them either; A3 − real-only has mean −0.0053 with
+per-seed sign flipping.
+
+Everything else is at or behind real-only. Direct mixing is clearly worse
+(+33 %), and synthetic-only is worse by two orders of magnitude.
+
+### Do the improvements survive compute matching?
+
+No, and this is the sharpest negative result in the project. The Pareto frontier
+of excess risk against FLOPs (`results/pareto.txt`, fig5) contains **only
+real-only configurations and the real–real T³ baseline**:
+
+| Tflops | frontier configuration | excess risk |
+|---|---|---|
+| 0.130 | real-only, 5 000 steps | 0.1933 |
+| 0.260 | real–real T³ | 0.1430 |
+| 0.519 | real-only, 20 000 steps | 0.1414 |
+| 0.779 | real-only, 30 000 steps | 0.1082 |
+| 1.038 | real-only, 40 000 steps | 0.1040 |
+| 2.076 | real-only, batch 1024 | **0.0892** |
+
+Not one synthetic-using method appears. The comparison that matters: A3 at
+0.779 Tflops scores 0.1594, while real-only given *the same* 0.779 Tflops as
+extra steps scores 0.1082 — **32 % better than the best synthetic-aided
+method**. Spending the budget on more real noise draws (baseline 6) is better
+still: batch 1024 reaches 0.0892, a 46 % improvement over the real-only
+reference, and it is the best number anywhere in this study.
+
+This is also the corrected version of an earlier claim of mine. Before the
+`BatchSampler` fix, batches larger than the 256-point real set silently
+collapsed to the full dataset, so `real_bs` 256/384/512/1024 produced identical
+runs and baseline 6 was never actually tested. With independent flow-matching
+noise per repeated point, baseline 6 is not merely competitive — it wins
+outright. `analyze.load()` now refuses to read any `real_only` result whose
+`real_grad` counter disagrees with `steps × real_bs`, so that failure cannot
+recur silently.
+
+### Does synthetic data cause missing-mode degradation?
+
+It depends entirely on *how* the synthetic data enters, and the split is clean.
+With 3 of 8 modes absent from the synthetic distribution, the true missing-mode
+mass is 0.375:
+
+* **Target-based use destroys the missing modes.** Synthetic-only puts
+  **0.0000** mass on them and recovers 5 of 8 modes. Direct mixing at λ = 0.25
+  retains 0.2759 — a 26 % relative loss — with SWD tripling (0.34 vs 0.11) and
+  mode TV up 2.4x. The oracle-ablation C3 is similar (0.2708). The degradation
+  is a smooth function of λ and does not vanish for small λ.
+* **Optimizer-style use does not degrade them at all.** A1 0.3736, A2 0.3750,
+  A3 0.3672, B1 0.3669, B2 0.3692, B3 0.3696, B4 0.3680 — all within seed noise
+  of the real-only reference's 0.3691, and all recovering 8/8 modes. C2-gradient
+  is the only mild exception (0.3527), consistent with it retaining a small
+  gradient-mixing component.
+
+So the missing-mode hazard is a property of using synthetic data as a
+*regression target*, not of touching synthetic data at all. This part of the
+hypothesis is confirmed without qualification, and it is the one practical
+result I would carry forward: if synthetic data must be used under suspected
+mode collapse, curvature/preconditioner channels are safe where mixing is not.
+
+## 7. Mechanisms: what transfers and what does not
+
+Measured on the evaluation data seed over all 306 Stage-2 runs, at five points
+through training (`results/stage2_mechanism.txt`, fig8). `g` denotes the
+flow-matching gradient, `H v` a Hessian-vector product along a fixed probe.
+
+| step | cos(g_synthpop, g_pop) | ‖bias‖/‖g_pop‖ | cos(g_real_mb, g_pop) | cos(g_real_full, g_pop) | cos(H_synth v, H_pop v) | H_synth rel. err | cos(H_real_mb v, H_pop v) | H_real_mb rel. err |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 0.539 | 1.563 | 0.979 | 0.980 | 0.819 | 0.631 | 0.968 | 0.271 |
+| 2 500 | 0.305 | 2.144 | 0.816 | 0.864 | 0.886 | 0.552 | 0.964 | 0.319 |
+| 5 000 | 0.174 | 1.775 | 0.906 | 0.902 | 0.882 | 0.546 | 0.963 | 0.298 |
+| 7 500 | 0.250 | 2.634 | 0.843 | 0.816 | 0.875 | 0.550 | 0.961 | 0.338 |
+| 10 000 | 0.228 | 2.676 | 0.824 | 0.857 | 0.846 | 0.600 | 0.967 | 0.282 |
+
+Read across the row at step 10 000. This single line explains every result above:
+
+1. **The synthetic gradient channel is destroyed.** Alignment with the true
+   population gradient falls from 0.54 to 0.23, and the bias grows to **2.7x the
+   norm of the signal it is supposed to estimate**. A direction with cosine 0.23
+   and bias 2.7x cannot be mixed into an update at any useful weight — which is
+   exactly what C2 discovers on its own (below) and why direct mixing loses.
+2. **The synthetic curvature channel survives.** cos(H_synth v, H_pop v) stays
+   at 0.85–0.89 throughout, with relative error ~0.55, while the *gradient*
+   cosine is 0.23. Curvature transfers and gradients do not, from the identical
+   mis-specified distribution. **This is the decoupling, measured directly in the
+   real benchmark** — and it corroborates the sandbox's exact version.
+3. **But the surviving channel has no headroom.** A second *real* minibatch
+   estimates the same curvature at cosine **0.96–0.97 with half the relative
+   error (0.28 vs 0.55)**, and costs no more. Synthetic curvature is strictly
+   dominated by the cheapest real alternative. This is why A3 and B3 cannot beat
+   real-only no matter how they are tuned, and why their real-curvature controls
+   beat their synthetic versions.
+4. **There is genuine headroom to attack** — the 256-point real set has a
+   relative gradient error of 0.64 and cos(g_real_full, g_pop) = 0.86, so a
+   better gradient estimate *would* pay. Synthetic data simply cannot supply
+   one.
+
+### Evidence for and against each proposed mechanism
+
+| Method | Mechanism claimed | Verdict | Decisive evidence |
+|---|---|---|---|
+| A1 | synthetic trial step finds a better descent direction | **contradicted** | 0.1819 vs 0.1647; trial step is chosen by a direction with cos 0.23 |
+| A2 | real anchoring repairs A1 | **no effect** | 0.1688, within noise of real-only |
+| A3 | extracts usable curvature from synthetic data | **contradicted by its own controls** | random-direction control 0.1664 ≈ synthetic 0.1594 ± 0.017; real-curvature control better at 0.1577. The gain is perturbation/regularisation |
+| B1 | synthetic second moments precondition well | **neutral** | 0.1677 vs 0.1647; C2 drives its λ to 0.99 (indifference) |
+| B2 | centring removes the synthetic bias | **neutral** | 0.1674; centring removes the mean, but the bias is direction-dependent, not a constant offset |
+| B3 | gradient-corrected surrogate = damped Newton with synthetic curvature | **mechanism confirmed exactly, utility nil** | sandbox identity residual **3.6e-15**; bias-invariance exact across bias 0→30; yet 0.1663 vs 0.1647, and B3-real-curvature wins (0.1646) |
+| B4 | common-random-number control variate cuts gradient variance | **mechanism confirmed, ceiling predicted and hit** | ρ_shared = 0.28 ⇒ variance factor 0.93, i.e. ≤7 % reduction predicted *before* running; delivered best SWD (0.0969) and mode TV (0.0350) of any method but loses on compute (2.60e12 FLOPs) |
+| C1 | validation-guided candidate selection | **pathological, and not because of synthetic data** | picks the no-update candidate 53–100 % of steps; 0.2006. The real-only LR line-search control is equally bad (0.1906), isolating the procedure |
+| C2 | learned trust measures synthetic utility without an oracle | **confirmed as a measurement instrument** | λ on gradients collapses 0.5 → 0.015–0.28 (rejects); λ on second moments rises to 0.99 (indifferent). The asymmetry recovers the decoupling with no access to truth |
+| C3 | mode-aware oracle upper-bounds what mode knowledge buys | **oracle does not help** | 0.6580 ± 0.3677, unstable; even with mode labels, reweighting synthetic data toward missing modes cannot create data that is not there |
+
+C2's result deserves emphasis because it is the only *deployable* finding here:
+a learnable trust parameter, trained on the optimization-validation split with
+no access to mode labels or true parameters, independently reproduces the
+project's central conclusion — trust synthetic curvature, distrust synthetic
+gradients.
+
+## 8. Stage 3: robustness (756 runs, 9 factors, 3 seeds)
+
+Full tables in `results/stage3_tables.txt`; figures 9, 10, 12–16.
+
+**Real-data scarcity is the one regime where synthetic data wins.** Excess risk
+by real training-set size:
+
+| n_real_train | real-only | real batch 512 | mix λ0.25 | C2-grad | A3 | B1 | B3 | B4 |
+|---|---|---|---|---|---|---|---|---|
+| 64 | 0.2758 | 0.3057 | 0.2458 | **0.2284** | 0.2887 | 0.2651 | 0.2778 | 0.2814 |
+| 256 | 0.1661 | **0.1103** | 0.2126 | 0.1672 | 0.1610 | 0.1650 | 0.1676 | 0.1715 |
+| 1 024 | 0.1347 | **0.0737** | 0.1831 | 0.1238 | 0.1232 | 0.1356 | 0.1354 | 0.1328 |
+| 4 096 | 0.1249 | **0.0660** | 0.1946 | 0.1199 | 0.1226 | 0.1278 | 0.1253 | 0.1255 |
+
+At n = 64, C2-gradient beats real-only by 17 % and direct mixing by 11 % — and
+baseline 6 (larger real batches) *reverses* and becomes the worst option,
+because there are too few distinct real points for extra noise draws to help.
+By n = 256 the ordering has already flipped permanently. The sandbox reproduces
+the same crossover exactly: at n = 32 synth-only (1.236) beats real-only
+(2.517) and mixing reaches 0.619, while at n = 512 mixing (0.369) is far worse
+than real-only (0.102). **The regime where biased synthetic data helps is the
+one where the real-data estimator's variance exceeds the synthetic bias — and
+it closes fast.**
+
+**Mode coverage separates the two families cleanly.** Sweeping how many of the
+8 modes the synthetic distribution covers:
+
+| coverage | synth-only | mix λ0.25 | A3 | B3 | B1 | real-only |
+|---|---|---|---|---|---|---|
+| 2 | 67.30 | 0.4501 | 0.1648 | 0.1734 | 0.1714 | 0.1661 |
+| 4 | 21.76 | 0.2675 | 0.1591 | 0.1668 | 0.1726 | 0.1661 |
+| 6 | 4.98 | 0.1745 | 0.1602 | 0.1663 | 0.1736 | 0.1661 |
+| 8 | 0.1275 | **0.1383** | 0.1588 | 0.1664 | 0.1638 | 0.1661 |
+
+Direct mixing improves monotonically with coverage and beats real-only **only
+at coverage 8**, i.e. only when the synthetic distribution is not missing
+anything. The optimizer-style methods are flat to within noise across the entire
+sweep — formally the decoupling property — but flat *at* real-only. Stated
+plainly: **the methods that are invariant to synthetic distributional accuracy
+are also invariant to synthetic data, and the one method that profits from
+synthetic data profits in exact proportion to its distributional accuracy.**
+That pairing is the strongest evidence against the hypothesis being a usable
+lever, as distinct from a true statement.
+
+**Other factors.** Mean shift 0 → 1.0: mixing degrades 0.213 → 0.353 while A3
+(0.161 → 0.180) and B3 (0.168 → 0.168) barely move. Weight skew 1 → 2: mixing
+0.213 → 0.312, B3 0.168 → 0.172. Variance scale, synthetic batch size (64 →
+1024) and validation size (32 → 512) all change nothing outside noise for any
+method — notably, *more* synthetic data does not help, which is what an
+asymptotically biased estimator predicts. Missing-mode mass is stable for every
+method at every setting (≈0.37) except mixing (≈0.28) and synth-only (0.00).
+
+**IID vs stratified real sampling.** Dropping stratification hurts everything
+(real-only 0.1661 → 0.1957) and is the only condition where the proposed methods
+gain more than the baseline: A3 0.1723 vs real-only 0.1957 (−12 %). When the
+real sample is unluckily distributed, synthetic structure partially compensates.
+Baseline 6 still wins overall (0.1147).
+
+**Teacher-generated synthetic data (the realistic setting).** Replacing the
+oracle generator with a flow model trained on the real 256 points changes the
+picture for target-based use: synth-only falls from 9.96 to 0.2067, mixing from
+0.2126 to **0.1489** (−10 % vs real-only), and missing-mode mass is restored
+(0.3728 vs 0.2821). But this synthetic data carries no information beyond the
+real sample it was fit to — it is self-distillation, and its benefit is
+smoothing/augmentation, not new information. It is not a test of the hypothesis,
+which concerns externally supplied biased data; I report it because it is the
+configuration practitioners actually face.
+
+## 9. Failure cases
+
+* **C1 / validation-guided selection** (0.2006): with a 128-point validation
+  batch, the "reject all candidates" option wins 53–100 % of steps and learning
+  stalls. The matched real-only line-search control fails identically, so this
+  is greedy per-step validation selection failing, not synthetic data. Any
+  method of this shape needs a validation set far larger than the real training
+  set, which defeats its purpose.
+* **C3 / mode-aware oracle** (0.6580 ± 0.3677): the highest-variance result in
+  the study; on some seeds it diverges. Upweighting synthetic samples toward
+  under-represented modes amplifies exactly the regions where the synthetic
+  model is most wrong.
+* **A3 at absolute β before rescaling**: excess risk 1e5–1e7. Because
+  λ_max(H) ≈ 3.5e4, the specified β grid made the curvature correction ~1000x
+  the gradient norm. Diagnosed via cos(Δθ, descent) ≈ 0 and fixed with a
+  relative-β parameterisation; the original grid would have reported A3 as
+  catastrophically broken for the wrong reason.
+* **B3 as first implemented**: `inner_lr` defaulted to the outer learning rate,
+  far too small to build the inner quadratic model, making K = 1…8 numerically
+  identical to real-only. A method that silently reduces to its baseline is the
+  most dangerous failure mode in this kind of study; the K-sweep looked like a
+  clean null result.
+* **Baseline 6 as first implemented**: described above — collapsed to the full
+  dataset and produced identical runs across four batch sizes. It was the
+  *strongest* baseline once fixed, so the bug biased the study in favour of the
+  proposed methods.
+* **Direct mixing under mode collapse**: the headline hazard. 26 % of the
+  missing-mode mass lost at λ = 0.25, SWD 3x worse.
+
+The last three are worth stating as a methodological conclusion: in three
+separate instances, a bug made a *baseline or control* weaker than it should
+have been, and in none of them did it make a proposed method look worse. Both
+bugs were caught by a conservation check (counter totals, gradient-norm ratios)
+rather than by inspecting results, which is why the counters are now asserted.
+
+## 10. Conclusions
+
+1. **The decoupling hypothesis is true as a statement about channels.** Synthetic
+   curvature transfers from a badly mis-specified distribution (cosine 0.85)
+   while synthetic gradients do not (cosine 0.23, bias 2.7x signal). For the
+   gradient-corrected family the independence is exact, not approximate: the
+   sandbox's A3/B3 risks are bit-identical across a 30x sweep of synthetic target
+   bias, and the damped-Newton identity holds to 3.6e-15.
+2. **It is not a usable optimization lever in this benchmark.** The surviving
+   channel is the one real data estimates best and cheapest: a second real
+   minibatch gives curvature at cosine 0.96 with half the error, for the same
+   cost. Every proposed method's real-data control matches or beats its
+   synthetic version, and A3's random-direction control matches it too.
+3. **Under compute matching, nothing survives.** The excess-risk/FLOPs Pareto
+   frontier is composed entirely of real-only configurations plus real–real T³.
+   The best configuration found anywhere is the simplest: real-only with larger
+   batches (more independent flow-matching noise draws per real point), at
+   0.0892 vs 0.1647 — a 46 % improvement that uses no synthetic data at all.
+4. **Missing-mode degradation is caused by target-based use specifically.**
+   Mixing loses 26 % of the missing-mode mass at λ = 0.25 and never recovers it;
+   all seven optimizer-style methods leave it untouched at 8/8 modes recovered.
+   If synthetic data of unknown coverage must be used, this is the result to
+   build on.
+5. **There is one window where biased synthetic data genuinely helps:** real
+   data so scarce that estimator variance exceeds synthetic bias (n = 64 here,
+   n = 32 in the sandbox), where C2-gradient gains 17 % and mixing 11 %. The
+   window closes by n = 256, and inside it the ranking of methods is the reverse
+   of everywhere else.
+
+This is a negative result for the proposed methods and a positive one for the
+mechanism: the hypothesis's premise holds and its promise does not, for a
+reason that is measurable in advance (compare synthetic curvature error against
+real-minibatch curvature error before building anything).
+
+## 11. Recommended next experiments
+
+Ordered by how much they would change the conclusion.
+
+1. **Target the channel with headroom.** The diagnostics say the real gradient
+   estimate is the weak link (relative error 0.64 at n = 256), and synthetic
+   data cannot fix it. The right question is whether synthetic data can reduce
+   gradient *variance* at fixed bias. B4 is the honest version of this and its
+   ceiling is set by ρ_shared ≈ 0.28; raise ρ by coupling synthetic and real
+   samples on more than the flow-matching noise (e.g. optimal-transport pairing
+   in x-space), and the 7 % ceiling moves. This is the only route I would fund.
+2. **Push into the scarce regime deliberately.** Everything interesting happened
+   at n = 64. Run n ∈ {16, 32, 48, 64, 96, 128} × coverage ∈ {4, 6, 8} with
+   C2-gradient, mixing and baseline 6, and locate the crossover as a function of
+   the measurable ratio (real gradient error)/(synthetic bias). If that ratio
+   predicts the crossover, it becomes a deployable decision rule.
+3. **Test curvature transfer where real curvature is expensive.** The entire
+   negative result rests on real-minibatch curvature being cheap and accurate,
+   which is true for a 33 k-parameter MLP on 2-D data. In a regime where a real
+   HVP costs orders of magnitude more than a synthetic forward pass, or where
+   real batches are too small for stable curvature, A3/B3 could pay. This is the
+   most likely place the conclusion flips, and it is a scaling question, not a
+   method question.
+4. **Replace per-step validation selection with episodic selection.** C1's
+   failure is a bandit-design problem. Select among candidates every ~100 steps
+   on a validation set larger than the real training set, with the no-update
+   option explicitly penalised, and count the validation compute honestly.
+5. **Characterise the teacher/self-distillation setting separately.** Mixing
+   with teacher-generated data beat real-only by 10 % with no mode degradation.
+   That is a real effect with a different mechanism (smoothing), it is what
+   practitioners actually do, and it was out of scope here.
+6. **Harder generative targets.** All conclusions are for an 8-mode 2-D GMM
+   where the analytic `v*` is available — which is what made excess risk
+   measurable at all. Repeating on images without `v*` means giving up the
+   primary metric; the sandbox-plus-analytic-floor design is worth preserving by
+   choosing a target with a tractable optimal velocity (e.g. a high-dimensional
+   GMM) before reaching for real data.

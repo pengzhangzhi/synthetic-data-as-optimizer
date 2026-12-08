@@ -11,11 +11,25 @@ KEYS = ["excess_risk", "test_fm", "swd", "mode_tv", "missing_mode_mass",
 def load(d: str) -> List[Dict]:
     out = []
     for f in sorted(glob.glob(os.path.join(d, "*.json"))):
-        try:
-            out.append(json.load(open(f)))
-        except Exception as e:
-            print(f"skip {f}: {e}", file=sys.stderr)
+        r = json.load(open(f))
+        if _stale(r):
+            raise RuntimeError(
+                f"{f}: counters inconsistent with config (real_grad="
+                f"{r['counters']['real_grad']}, expected {r['config']['steps'] * r['config']['real_bs']}). "
+                "Stale result from older code -- delete and re-run.")
+        out.append(r)
     return out
+
+
+def _stale(r: Dict) -> bool:
+    """real_only does exactly steps*real_bs gradient evaluations on real data.
+
+    Catches results left over from before the BatchSampler fix, where a batch
+    larger than the dataset silently collapsed to the full dataset."""
+    c = r["config"]
+    if c["method"] != "real_only" or c.get("hp"):
+        return False
+    return r["counters"]["real_grad"] != c["steps"] * c["real_bs"]
 
 
 def key_of(r) -> str:

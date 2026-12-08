@@ -199,7 +199,8 @@ def fig_factor(resdir, out, factor, fname, xlabel, logx=False):
             method=r["config"]["method"], hp=r["config"]["hp"],
             pool_val=r["config"]["pool_val"], real_bs=r["config"]["real_bs"],
             steps=r["config"]["steps"]))
-        k = r["config"]["tag"].split("__")[-1] or k
+        parts = [q for q in r["config"]["tag"].split("__") if q]
+        k = parts[0] if len(parts) > 1 else (parts[0] if parts else k)
         g[k][r["config"][factor]].append(r["final"])
     fig, axs = plt.subplots(1, 3, figsize=(11, 3.1), layout="constrained")
     for i, (k, byv) in enumerate(sorted(g.items())):
@@ -255,10 +256,27 @@ def fig_selection(resdir, out):
     fig.savefig(os.path.join(out, "fig11_selection.png")); plt.close(fig)
 
 
+FACTORS = [("stage3_n_real_train", "n_real_train", "fig10_vs_real_size", "real train size", True),
+           ("stage3_coverage", "coverage", "fig9_vs_coverage", "synthetic modes covered", False),
+           ("stage3_mean_shift", "mean_shift", "fig12_vs_mean_shift", "synthetic mean shift", False),
+           ("stage3_var_scale", "var_scale", "fig13_vs_var_scale", "synthetic variance scale", True),
+           ("stage3_weight_skew", "weight_skew", "fig14_vs_weight_skew", "synthetic weight skew", False),
+           ("stage3_synth_bs", "synth_bs", "fig15_vs_synth_bs", "synthetic batch size", True),
+           ("stage3_n_real_val", "n_real_val", "fig16_vs_val_size", "optimization-validation size", True)]
+
+
+def fig_all_factors(root, out):
+    for sub, factor, fname, xlabel, logx in FACTORS:
+        d = os.path.join(root, sub)
+        if os.path.isdir(d):
+            fig_factor(d, out, factor, fname, xlabel, logx)
+            print("  ", fname)
+
+
 if __name__ == "__main__":
     resdir, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
-    which = sys.argv[3:] or ["dist", "samples", "curves", "modes", "missing", "diag", "sel"]
+    which = sys.argv[3:] or ["dist", "samples", "curves", "modes", "missing", "diag", "sel", "factors"]
     if "dist" in which: fig_distributions(out)
     if "samples" in which: fig_samples(resdir, out)
     if "curves" in which: fig_curves(resdir, out)
@@ -266,4 +284,5 @@ if __name__ == "__main__":
     if "missing" in which: fig_missing_over_training(resdir, out)
     if "diag" in which: fig_diagnostics(resdir, out)
     if "sel" in which: fig_selection(resdir, out)
+    if "factors" in which: fig_all_factors("results", out)
     print("figures ->", out)
