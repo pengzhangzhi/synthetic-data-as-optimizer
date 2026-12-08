@@ -1,0 +1,645 @@
+"""Training methods: baselines and proposed synthetic-as-optimizer methods.
+
+Every method owns its optimiser state and exposes `step()`.  All parameter
+perturbations are functional (no in-place mutation), and every forward/backward
+pass is counted by source (real / synthetic / validation) so that comparisons
+can be reported at matched compute and matched real-data exposure.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Callable, Dict, List, Optional, Tuple
+
+import torch
+from torch import Tensor
+
+from models import FlatModel
+from objectives import Adam, BatchSampler, FMBatch, fm_loss, grad_of, loss_and_grad
+
+
+# --------------------------------------------------------------------------- #
+@dataclass
+class Counters:
+    real_fwd: int = 0
+    real_grad: int = 0
+    synth_fwd: int = 0
+    synth_grad: int = 0
+    val_fwd: int = 0
+    val_grad: int = 0
+    steps: int = 0
+
+    def add(self, src: str, n: int, grad: bool):
+        setattr(self, f"{src}_{'grad' if grad else 'fwd'}",
+                getattr(self, f"{src}_{'grad' if grad else 'fwd'}") + n)
+
+    @property
+    def real_exposure(self) -> int:
+        return self.real_fwd + self.real_grad + self.val_fwd + self.val_grad
+
+    def flops(self, n_params: int) -> float:
+        fwd = self.real_fwd + self.synth_fwd + self.val_fwd
+        gr = self.real_grad + self.synth_grad + self.val_grad
+        return float(n_params) * (2.0 * fwd + 6.0 * gr)
+
+    def asdict(self):
+        return dict(self.__dict__)
+
+
+class Ctx:
+    """Shared training context."""
+
+    def __init__(self, fm: FlatModel, real: BatchSampler, synth: BatchSampler,
+                 val: BatchSampler, device="cpu"):
+        self.fm, self.real, self.synth, self.val = fm, real, synth, val
+        self.c = Counters()
+        self.device = device
+
+    # counted primitives -------------------------------------------------- #
+    def g(self, theta: Tensor, b: FMBatch, src: str) -> Tensor:
+        self.c.add(src, len(b), True)
+        return grad_of(self.fm, theta, b)
+
+    def lg(self, theta: Tensor, b: FMBatch, src: str) -> Tuple[Tensor, Tensor]:
+        self.c.add(src, len(b), True)
+        return loss_and_grad(self.fm, theta, b)
+
+    def l(self, theta: Tensor, b: FMBatch, src: str) -> Tensor:
+        self.c.add(src, len(b), False)
+        with torch.no_grad():
+            return fm_loss(self.fm, theta, b)
+
+
+def _nrm(v: Tensor, eps=1e-12) -> Tensor:
+    return v / (v.norm() + eps)
+
+
+# --------------------------------------------------------------------------- #
+class Method:
+    name = "base"
+    hp: Dict = {}
+
+    def __init__(self, ctx: Ctx, theta0: Tensor, lr: float = 1e-3, **hp):
+        self.ctx = ctx
+        self.theta = theta0.clone()
+        self.lr = lr
+        self.hp = dict(hp)
+        self.opt = Adam(ctx.fm.dim, lr=lr, device=ctx.device)
+        # typical Adam update norm, used as the unit for normalised trial steps
+        self.unit = lr * math.sqrt(ctx.fm.dim)
+
+    def step(self, it: int) -> Dict[str, float]:
+        raise NotImplementedError
+
+    # convenience
+    def _adam(self, g: Tensor, g2: Optional[Tensor] = None, lr=None) -> Tensor:
+        d, st = self.opt.propose(g, g2, lr=lr)
+        self.opt.commit(st)
+        self.theta = self.theta + d
+        return d
+
+
+class RealOnly(Method):
+    """Baseline 1 / 6 / 7: plain Adam on real gradients (batch size configurable)."""
+    name = "real_only"
+
+    def __init__(self, ctx, theta0, lr=1e-3, real_bs=None, **hp):
+        super().__init__(ctx, theta0, lr, real_bs=real_bs, **hp)
+        self.real_bs = real_bs
+
+    def step(self, it):
+        b = self.ctx.real(self.real_bs)
+        loss, g = self.ctx.lg(self.theta, b, "real")
+        d = self._adam(g)
+        return dict(train_loss=loss.item(), gnorm=g.norm().item(), dnorm=d.norm().item())
+
+
+class SynthOnly(Method):
+    """Baseline 2: diagnostic negative control."""
+    name = "synth_only"
+
+    def step(self, it):
+        b = self.ctx.synth()
+        loss, g = self.ctx.lg(self.theta, b, "synth")
+        d = self._adam(g)
+        return dict(train_loss=loss.item(), gnorm=g.norm().item(), dnorm=d.norm().item())
+
+
+class DirectMix(Method):
+    """Baseline 3: g = (1-lam) g_r + lam g_s."""
+    name = "mix"
+
+    def step(self, it):
+        lam = self.hp["lam"]
+        br, bs = self.ctx.real(), self.ctx.synth()
+        lr_, gr = self.ctx.lg(self.theta, br, "real")
+        gs = self.ctx.g(self.theta, bs, "synth")
+        g = (1 - lam) * gr + lam * gs
+        d = self._adam(g)
+        return dict(train_loss=lr_.item(), gnorm=g.norm().item(), dnorm=d.norm().item(),
+                    cos_rs=torch.nn.functional.cosine_similarity(gr, gs, dim=0).item())
+
+
+class PretrainFinetune(Method):
+    """Baseline 4: synthetic pretraining then real fine-tuning."""
+    name = "pretrain_ft"
+
+    def __init__(self, ctx, theta0, lr=1e-3, frac=0.5, total_steps=10000,
+                 reset_opt=True, **hp):
+        super().__init__(ctx, theta0, lr, frac=frac, reset_opt=reset_opt, **hp)
+        self.switch = int(frac * total_steps)
+        self.reset_opt = reset_opt
+
+    def step(self, it):
+        if it < self.switch:
+            b = self.ctx.synth(); src = "synth"
+        else:
+            if it == self.switch and self.reset_opt:
+                self.opt = Adam(self.ctx.fm.dim, lr=self.lr, device=self.ctx.device)
+            b = self.ctx.real(); src = "real"
+        loss, g = self.ctx.lg(self.theta, b, src)
+        d = self._adam(g)
+        return dict(train_loss=loss.item(), gnorm=g.norm().item(), dnorm=d.norm().item(),
+                    phase=0.0 if src == "synth" else 1.0)
+
+
+class T3Real(Method):
+    """Baseline 5: real-real T^3 (trial step on half A, gradient on half Q)."""
+    name = "t3_real"
+
+    def step(self, it):
+        trial = self.hp.get("trial", 1.0) * self.unit
+        b = self.ctx.real()
+        n = len(b) // 2
+        A, Q = b.sub(slice(0, n)), b.sub(slice(n, 2 * n))
+        lA, gA = self.ctx.lg(self.theta, A, "real")
+        phi = self.theta - trial * _nrm(gA)
+        gQ = self.ctx.g(phi, Q, "real")
+        g = 0.5 * (gA + gQ)
+        d = self._adam(g)
+        return dict(train_loss=lA.item(), gnorm=g.norm().item(), dnorm=d.norm().item(),
+                    cos_AQ=torch.nn.functional.cosine_similarity(gA, gQ, dim=0).item(),
+                    restore_err=(self.theta - (phi + trial * _nrm(gA)) - d).abs().max().item())
+
+
+class A1SynthTrial(Method):
+    """Method A1: synthetic trial step, real gradient at the trial point."""
+    name = "A1"
+
+    def step(self, it):
+        trial = self.hp.get("trial", 1.0) * self.unit
+        bs, br = self.ctx.synth(), self.ctx.real()
+        gs = self.ctx.g(self.theta, bs, "synth")
+        phi = self.theta - trial * _nrm(gs)
+        lr_, gtrial = self.ctx.lg(phi, br, "real")
+        d = self._adam(gtrial)
+        return dict(train_loss=lr_.item(), gnorm=gtrial.norm().item(), dnorm=d.norm().item())
+
+
+class A2RealAnchored(Method):
+    """Method A2: g = (1-a) g_r(theta) + a g_r(theta - eta*normalize(g_s))."""
+    name = "A2"
+
+    def step(self, it):
+        a = self.hp.get("alpha", 0.5)
+        trial = self.hp.get("trial", 1.0) * self.unit
+        same_batch = self.hp.get("same_batch", True)
+        bs, br = self.ctx.synth(), self.ctx.real()
+        gs = self.ctx.g(self.theta, bs, "synth")
+        loss, gr = self.ctx.lg(self.theta, br, "real")
+        b2 = br if same_batch else self.ctx.real()
+        phi = self.theta - trial * _nrm(gs)
+        gr_phi = self.ctx.g(phi, b2, "real")
+        g = (1 - a) * gr + a * gr_phi
+        d = self._adam(g)
+        return dict(train_loss=loss.item(), gnorm=g.norm().item(), dnorm=d.norm().item(),
+                    cos_grphi=torch.nn.functional.cosine_similarity(gr, gr_phi, dim=0).item())
+
+
+class A3Curvature(Method):
+    """Method A3: synthetic curvature extraction, g = g_r - beta * H_s g_r.
+
+    curv_src: 'synth' (proposed), 'real' (safety control, curvature from a
+    second real batch), 'rand' (control: finite difference along a random
+    direction, which carries no curvature information about g_r).
+    exact: use a true Hessian-vector product instead of the finite difference.
+    """
+    name = "A3"
+
+    def step(self, it):
+        beta = self.hp.get("beta", 0.1)
+        eta_scale = self.hp.get("eta", 1.0)
+        clip = self.hp.get("clip", 1.0)         # ||beta*c|| <= clip * ||g_r||
+        src = self.hp.get("curv_src", "synth")
+        exact = self.hp.get("exact", False)
+        br = self.ctx.real()
+        loss, gr = self.ctx.lg(self.theta, br, "real")
+        vec = gr if src != "rand" else torch.randn_like(gr) * gr.norm() / math.sqrt(gr.numel())
+        cb = self.ctx.synth() if src == "synth" else self.ctx.real()
+        csrc = "synth" if src == "synth" else "real"
+        if exact:
+            th = self.theta.detach().requires_grad_(True)
+            self.ctx.c.add(csrc, 2 * len(cb), True)
+            l2 = fm_loss(self.ctx.fm, th, cb)
+            (g1,) = torch.autograd.grad(l2, th, create_graph=True)
+            (c,) = torch.autograd.grad((g1 * vec.detach()).sum(), th)
+            eta_abs = 0.0
+        else:
+            # displacement norm fixed to eta_scale * unit, identical batch+noise
+            eta_abs = eta_scale * self.unit / (vec.norm() + 1e-12)
+            g_s0 = self.ctx.g(self.theta, cb, csrc)
+            g_s1 = self.ctx.g(self.theta - eta_abs * vec, cb, csrc)
+            c = (g_s0 - g_s1) / eta_abs
+        if self.hp.get("beta_mode", "abs") == "rel":
+            # correction rescaled to have norm beta*||g_r||: isolates the
+            # curvature DIRECTION from its (very large) scale
+            corr = beta * gr.norm() * c / (c.norm() + 1e-12)
+        else:
+            corr = beta * c
+        cn, gn = corr.norm(), gr.norm()
+        if clip is not None and cn > clip * gn:
+            corr = corr * (clip * gn / cn)
+        g = gr - corr if src != "rand" else gr - corr
+        d = self._adam(g)
+        return dict(train_loss=loss.item(), gnorm=g.norm().item(), dnorm=d.norm().item(),
+                    curv_norm=c.norm().item(), corr_ratio=(cn / gn).item(),
+                    cos_curv_gr=torch.nn.functional.cosine_similarity(c, gr, dim=0).item(),
+                    eta_abs=float(eta_abs))
+
+
+class B1SynthAdam(Method):
+    """Method B1: real first moments, mixed second moments."""
+    name = "B1"
+
+    def step(self, it):
+        lam = self.hp.get("lam", 0.5)
+        br = self.ctx.real()
+        loss, gr = self.ctx.lg(self.theta, br, "real")
+        if lam > 0:
+            bs = self.ctx.synth()
+            gs = self.ctx.g(self.theta, bs, "synth")
+            g2 = (1 - lam) * gr * gr + lam * gs * gs
+        else:
+            g2 = None
+        d = self._adam(gr, g2)
+        return dict(train_loss=loss.item(), gnorm=gr.norm().item(), dnorm=d.norm().item())
+
+
+class B2CenteredSynth(Method):
+    """Method B2: centred synthetic gradient statistics as a preconditioner.
+
+    Maintains EMA mean mu_s and centred second moment var_s of synthetic
+    gradients; uses (1-lam) g_r^2 + lam * var_s as the Adam denominator while
+    keeping real-only first moments.  Difference from B1 is exactly the removal
+    of the squared synthetic *mean* gradient (which carries the distributional
+    bias).
+    """
+    name = "B2"
+
+    def __init__(self, ctx, theta0, lr=1e-3, lam=0.5, beta_s=0.999, match_norm=False, **hp):
+        super().__init__(ctx, theta0, lr, lam=lam, beta_s=beta_s, match_norm=match_norm, **hp)
+        self.mu = torch.zeros(ctx.fm.dim, device=ctx.device)
+        self.var = torch.zeros(ctx.fm.dim, device=ctx.device)
+        self.bs_ = beta_s
+        self.ns = 0
+
+    def step(self, it):
+        lam, mn = self.hp["lam"], self.hp["match_norm"]
+        br, bsy = self.ctx.real(), self.ctx.synth()
+        loss, gr = self.ctx.lg(self.theta, br, "real")
+        gs = self.ctx.g(self.theta, bsy, "synth")
+        self.mu = self.bs_ * self.mu + (1 - self.bs_) * gs
+        self.ns += 1
+        muh = self.mu / (1 - self.bs_ ** self.ns)
+        self.var = self.bs_ * self.var + (1 - self.bs_) * (gs - muh).pow(2)
+        varh = self.var / (1 - self.bs_ ** self.ns)
+        g2 = (1 - lam) * gr * gr + lam * varh
+        d, st = self.opt.propose(gr, g2)
+        if mn:
+            d0, _ = self.opt.propose(gr)
+            d = d * (d0.norm() / (d.norm() + 1e-12))
+        self.opt.commit(st)
+        self.theta = self.theta + d
+        return dict(train_loss=loss.item(), gnorm=gr.norm().item(), dnorm=d.norm().item(),
+                    var_ratio=(varh.mean() / (gs.pow(2).mean() + 1e-12)).item())
+
+
+class B3Surrogate(Method):
+    """Method B3: gradient-corrected synthetic surrogate with K inner SGD steps.
+
+    b = g_s(theta) - g_r(theta) on the anchor batches; inner objective
+    Ls~(phi) = Ls(phi) - b'(phi - theta) with the SAME synthetic batch/noise
+    throughout, so the correction is exact at phi = theta and K=1 reproduces
+    real SGD exactly.
+    """
+    name = "B3"
+
+    def __init__(self, ctx, theta0, lr=1e-3, K=4, inner_lr=None, outer="adam", **hp):
+        super().__init__(ctx, theta0, lr, K=K, inner_lr=inner_lr, outer=outer, **hp)
+        self.K = K
+        self.inner_lr = lr if inner_lr is None else inner_lr
+        self.outer = outer
+
+    def step(self, it):
+        br, bs = self.ctx.real(), self.ctx.synth()
+        loss, gr = self.ctx.lg(self.theta, br, "real")
+        gs0 = self.ctx.g(self.theta, bs, "synth")
+        b = gs0 - gr
+        phi = self.theta
+        drift = []
+        for k in range(self.K):
+            gk = gs0 if k == 0 else self.ctx.g(phi, bs, "synth")
+            gcorr = gk - b
+            drift.append(gcorr.norm().item())
+            phi = phi - self.inner_lr * gcorr
+        if self.outer == "sgd":
+            d = phi - self.theta
+            self.theta = phi
+        else:  # feed the accumulated displacement to Adam as a pseudo-gradient
+            pseudo = (self.theta - phi) / (self.K * self.inner_lr)
+            d = self._adam(pseudo)
+        return dict(train_loss=loss.item(), gnorm=gr.norm().item(), dnorm=d.norm().item(),
+                    inner_g0=drift[0], inner_gK=drift[-1],
+                    bias_norm=b.norm().item())
+
+
+class B4ControlVariate(Method):
+    """Method B4 (ours): synthetic data as a VARIANCE control variate.
+
+        g = g_r(D_r, z) - lam * [ g_s(D_s, z) - g_s(D_s', z') ]
+
+    where z = (x_0, t) is the flow-matching noise SHARED with the real batch and
+    z' is an independent draw.  Both bracket terms are unbiased estimates of the
+    same synthetic population gradient, so E[bracket] = 0 EXACTLY for any
+    synthetic distribution, however biased: the update is unbiased for the real
+    objective by construction.  The variance reduction comes from the fact
+    (measured in diagnostics) that most of the real gradient variance is
+    generated by the shared noise z rather than by the data sample, so the two
+    gradients fluctuate together.
+
+    lam: float, or "auto" for the online optimal lam = cov/var (EMA-estimated).
+    """
+    name = "B4"
+
+    def __init__(self, ctx, theta0, lr=1e-3, lam=0.5, cv_bs=None, fresh_bs=None,
+                 beta_ema=0.99, **hp):
+        super().__init__(ctx, theta0, lr, lam=lam, cv_bs=cv_bs, fresh_bs=fresh_bs,
+                         beta_ema=beta_ema, **hp)
+        self.cov = 0.0
+        self.var = 0.0
+        self.be = beta_ema
+        self.n = 0
+
+    def step(self, it):
+        lam = self.hp["lam"]
+        cv_bs = self.hp.get("cv_bs") or self.ctx.synth.bs
+        br = self.ctx.real()
+        loss, gr = self.ctx.lg(self.theta, br, "real")
+        # synthetic batch carrying the SAME noise and timesteps as the real batch
+        bs_shared = self.ctx.synth(cv_bs)
+        k = min(len(br), len(bs_shared))
+        shared = FMBatch(bs_shared.x1[:k], br.x0[:k], br.t[:k])
+        gs_shared = self.ctx.g(self.theta, shared, "synth")
+        fresh_bs = self.hp.get("fresh_bs") or cv_bs
+        gs_fresh = self.ctx.g(self.theta, self.ctx.synth(fresh_bs), "synth")
+        cv = gs_shared - gs_fresh
+        if lam == "auto":
+            self.n += 1
+            self.cov = self.be * self.cov + (1 - self.be) * (gr * cv).sum().item()
+            self.var = self.be * self.var + (1 - self.be) * (cv * cv).sum().item()
+            lam_use = max(0.0, min(2.0, self.cov / (self.var + 1e-12)))
+        else:
+            lam_use = float(lam)
+        g = gr - lam_use * cv
+        d = self._adam(g)
+        return dict(train_loss=loss.item(), gnorm=g.norm().item(), dnorm=d.norm().item(),
+                    lam=lam_use, cv_norm=cv.norm().item(),
+                    cos_gr_cv=torch.nn.functional.cosine_similarity(gr, cv, dim=0).item())
+
+
+class RealSGD(Method):
+    """Matched real-only SGD control for B3."""
+    name = "real_sgd"
+
+    def step(self, it):
+        K = self.hp.get("K", 1)
+        d_tot = torch.zeros_like(self.theta)
+        loss0 = None
+        for k in range(K):
+            br = self.ctx.real()
+            loss, gr = self.ctx.lg(self.theta, br, "real")
+            if loss0 is None:
+                loss0 = loss
+            self.theta = self.theta - self.lr * gr
+        return dict(train_loss=loss0.item(), gnorm=gr.norm().item(),
+                    dnorm=(self.lr * gr).norm().item())
+
+
+# --------------------------------------------------------------------------- #
+#  C-family: validation-guided
+# --------------------------------------------------------------------------- #
+class C1Select(Method):
+    """Method C1: validation-guided candidate selection.
+
+    Candidates are built from a configurable list; each yields (delta, adam
+    state).  All are scored on the SAME validation batch (identical noise and
+    timesteps).  Only the winner's parameters and optimiser state are
+    committed; rejected candidates leave no trace.
+    """
+    name = "C1"
+
+    CANDS = ["real", "mix25", "mix50", "B1", "A1", "A3", "none"]
+
+    def __init__(self, ctx, theta0, lr=1e-3, cands=None, match_norm=True,
+                 trial=1.0, beta=0.1, lam=0.5, **hp):
+        super().__init__(ctx, theta0, lr, cands=cands or self.CANDS,
+                         match_norm=match_norm, trial=trial, beta=beta, lam=lam, **hp)
+        self.counts = {c: 0 for c in self.hp["cands"]}
+
+    def _build(self):
+        trial = self.hp["trial"] * self.unit
+        br = self.ctx.real()
+        loss, gr = self.ctx.lg(self.theta, br, "real")
+        need_s = any(c not in ("real", "none", "lr_hi", "lr_lo") for c in self.hp["cands"])
+        gs = self.ctx.g(self.theta, self.ctx.synth(), "synth") if need_s else None
+        out = {}
+        for c in self.hp["cands"]:
+            if c == "none":
+                out[c] = (torch.zeros_like(self.theta), None)
+            elif c == "real":
+                out[c] = self.opt.propose(gr)
+            elif c == "lr_hi":
+                out[c] = self.opt.propose(gr, lr=self.lr * 2)
+            elif c == "lr_lo":
+                out[c] = self.opt.propose(gr, lr=self.lr * 0.5)
+            elif c.startswith("mix"):
+                lam = int(c[3:]) / 100.0
+                out[c] = self.opt.propose((1 - lam) * gr + lam * gs)
+            elif c == "B1":
+                lam = self.hp["lam"]
+                out[c] = self.opt.propose(gr, (1 - lam) * gr * gr + lam * gs * gs)
+            elif c == "A1":
+                phi = self.theta - trial * _nrm(gs)
+                gt = self.ctx.g(phi, br, "real")
+                out[c] = self.opt.propose(gt)
+            elif c == "A3":
+                eta_abs = self.unit / (gr.norm() + 1e-12)
+                bsy = self.ctx.synth()
+                g0 = self.ctx.g(self.theta, bsy, "synth")
+                g1 = self.ctx.g(self.theta - eta_abs * gr, bsy, "synth")
+                cs = (g0 - g1) / eta_abs
+                corr = self.hp["beta"] * cs
+                if corr.norm() > gr.norm():
+                    corr = corr * (gr.norm() / corr.norm())
+                out[c] = self.opt.propose(gr - corr)
+            else:
+                raise ValueError(c)
+        return out, loss, gr
+
+    def step(self, it):
+        cands, loss, gr = self._build()
+        if self.hp["match_norm"]:
+            ref = cands["real"][0].norm() if "real" in cands else None
+            if ref is not None:
+                cands = {k: ((v[0] * (ref / (v[0].norm() + 1e-12))) if k != "none" else v[0], v[1])
+                         for k, v in cands.items()}
+        bval = self.ctx.val()
+        scores = {}
+        for k, (d, _) in cands.items():
+            scores[k] = self.ctx.l(self.theta + d, bval, "val").item()
+        best = min(scores, key=scores.get)
+        self.counts[best] += 1
+        d, st = cands[best]
+        if st is not None:
+            self.opt.commit(st)
+        self.theta = self.theta + d
+        out = dict(train_loss=loss.item(), dnorm=d.norm().item(), gnorm=gr.norm().item(),
+                   sel=float(list(self.hp["cands"]).index(best)))
+        for k, v in scores.items():
+            out[f"vl_{k}"] = v
+        return out
+
+
+class C2AdaptiveTrust(Method):
+    """Method C2: learnable synthetic trust lambda optimised on validation loss.
+
+    lambda = sigmoid(ell); the Adam denominator mixes real and synthetic second
+    moments; the virtual parameter update delta(lambda) is differentiable, so
+    d L_val(theta + delta(lambda)) / d ell is available by backprop.
+    """
+    name = "C2"
+
+    def __init__(self, ctx, theta0, lr=1e-3, lam_lr=0.05, lam0=0.5, mode="v", **hp):
+        super().__init__(ctx, theta0, lr, lam_lr=lam_lr, lam0=lam0, mode=mode, **hp)
+        self.ell = torch.tensor(math.log(lam0 / (1 - lam0)), device=ctx.device)
+        self.mlam, self.vlam, self.tlam = 0.0, 0.0, 0
+
+    def _delta(self, gr, gs, lam):
+        o = self.opt
+        m = o.b1 * o.m + (1 - o.b1) * gr
+        if self.hp["mode"] == "v":
+            sq = (1 - lam) * gr * gr + lam * gs * gs
+            gfirst = m
+        else:  # 'g': mix the first moment too (closer to direct mixing)
+            sq = gr * gr
+            gfirst = o.b1 * o.m + (1 - o.b1) * ((1 - lam) * gr + lam * gs)
+        v = o.b2 * o.v + (1 - o.b2) * sq
+        t = o.t + 1
+        mh = gfirst / (1 - o.b1 ** t)
+        vh = v / (1 - o.b2 ** t)
+        return -o.lr * mh / (vh.sqrt() + o.eps), dict(m=m, v=v, t=t)
+
+    def step(self, it):
+        br, bsy = self.ctx.real(), self.ctx.synth()
+        loss, gr = self.ctx.lg(self.theta, br, "real")
+        gs = self.ctx.g(self.theta, bsy, "synth")
+        ell = self.ell.detach().requires_grad_(True)
+        lam = torch.sigmoid(ell)
+        d, _ = self._delta(gr, gs, lam)
+        bval = self.ctx.val()
+        self.ctx.c.add("val", len(bval), True)
+        vl = fm_loss(self.ctx.fm, self.theta.detach() + d, bval)
+        (gell,) = torch.autograd.grad(vl, ell)
+        # Adam on the scalar
+        self.tlam += 1
+        self.mlam = 0.9 * self.mlam + 0.1 * gell.item()
+        self.vlam = 0.999 * self.vlam + 0.001 * gell.item() ** 2
+        mh = self.mlam / (1 - 0.9 ** self.tlam)
+        vh = self.vlam / (1 - 0.999 ** self.tlam)
+        self.ell = self.ell - self.hp["lam_lr"] * mh / (vh ** 0.5 + 1e-8)
+        lam_now = torch.sigmoid(self.ell)
+        d2, st = self._delta(gr, gs, lam_now.detach())
+        self.opt.commit(st)
+        self.theta = self.theta + d2.detach()
+        return dict(train_loss=loss.item(), dnorm=d2.norm().item(), gnorm=gr.norm().item(),
+                    lam=lam_now.item(), val_loss=vl.item(), g_ell=gell.item())
+
+
+class C3ModeAware(C1Select):
+    """Method C3: C1 with a per-mode validation veto (oracle ablation).
+
+    Rejects any synthetic-assisted candidate whose loss on ANY validation mode
+    exceeds the real-only candidate's loss on that mode by more than `tol`
+    (relative).  Uses mode labels; no other method sees them.
+    """
+    name = "C3"
+
+    def __init__(self, ctx, theta0, lr=1e-3, tol=0.05, **hp):
+        super().__init__(ctx, theta0, lr, tol=tol, **hp)
+
+    def step(self, it):
+        cands, loss, gr = self._build()
+        if self.hp["match_norm"]:
+            ref = cands["real"][0].norm()
+            cands = {k: ((v[0] * (ref / (v[0].norm() + 1e-12))) if k != "none" else v[0], v[1])
+                     for k, v in cands.items()}
+        bval = self.ctx.val()
+        assert bval.mode is not None, "C3 needs mode labels on the validation sampler"
+        modes = torch.unique(bval.mode)
+        per = {}
+        for k, (d, _) in cands.items():
+            self.ctx.c.add("val", len(bval), False)
+            with torch.no_grad():
+                pl = fm_loss(self.ctx.fm, self.theta + d, bval, reduce="none")
+            per[k] = torch.stack([pl[bval.mode == m].mean() for m in modes])
+        tol = self.hp["tol"]
+        base = per["real"]
+        allowed = []
+        for k in cands:
+            if k in ("real", "none"):
+                allowed.append(k); continue
+            if bool((per[k] <= base * (1 + tol) + 1e-8).all()):
+                allowed.append(k)
+        scores = {k: per[k].mean().item() for k in allowed}
+        best = min(scores, key=scores.get)
+        self.counts[best] += 1
+        d, st = cands[best]
+        if st is not None:
+            self.opt.commit(st)
+        self.theta = self.theta + d
+        out = dict(train_loss=loss.item(), dnorm=d.norm().item(), gnorm=gr.norm().item(),
+                   sel=float(list(self.hp["cands"]).index(best)),
+                   n_allowed=float(len(allowed)))
+        for k in cands:
+            out[f"vl_{k}"] = per[k].mean().item()
+        return out
+
+
+REGISTRY: Dict[str, type] = {
+    "real_only": RealOnly,
+    "synth_only": SynthOnly,
+    "mix": DirectMix,
+    "pretrain_ft": PretrainFinetune,
+    "t3_real": T3Real,
+    "A1": A1SynthTrial,
+    "A2": A2RealAnchored,
+    "A3": A3Curvature,
+    "B1": B1SynthAdam,
+    "B2": B2CenteredSynth,
+    "B3": B3Surrogate,
+    "B4": B4ControlVariate,
+    "real_sgd": RealSGD,
+    "C1": C1Select,
+    "C2": C2AdaptiveTrust,
+    "C3": C3ModeAware,
+}

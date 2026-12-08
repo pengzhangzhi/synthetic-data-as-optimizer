@@ -1,0 +1,7 @@
+results/
+logs/
+scratch/
+figures/
+configs/*.jsonl
+__pycache__/
+*.pyc
