@@ -77,6 +77,36 @@ def _nrm(v: Tensor, eps=1e-12) -> Tensor:
     return v / (v.norm() + eps)
 
 
+
+def _restrict_t(sampler: BatchSampler, t_hi: float) -> BatchSampler:
+    """A sibling sampler over the same data drawing t ~ U(0, t_hi)."""
+    if t_hi >= 1.0:
+        return sampler
+    s = BatchSampler(sampler.data, sampler.bs, 0, sampler.mode, sampler.device,
+                     t_lo=0.0, t_hi=t_hi)
+    s.gen = sampler.gen          # share the RNG stream: no extra randomness
+    return s
+
+
+def weighted_grad(fm, theta: Tensor, b: FMBatch, w: Tensor) -> Tensor:
+    """grad of the w-weighted mean per-sample loss, with w treated as constant.
+
+    This equals sum_i w_i g_i / sum_i w_i without ever materialising per-sample
+    gradients, so filtering costs one ordinary backward pass."""
+    th = theta.detach().requires_grad_(True)
+    per = fm_loss(fm, th, b, reduce="none")
+    loss = (w.detach() * per).sum() / (w.sum().detach() + 1e-12)
+    (g,) = torch.autograd.grad(loss, th)
+    return g
+
+
+def per_sample_utility(fm, theta: Tensor, b: FMBatch, direction: Tensor) -> Tensor:
+    """u_i = direction . grad_theta L_i(theta), all i in ONE jvp (exact)."""
+    f = lambda th: fm_loss(fm, th, b, reduce="none")
+    _, u = torch.func.jvp(f, (theta,), (direction,))
+    return u.detach()
+
+
 # --------------------------------------------------------------------------- #
 class Method:
     name = "base"
@@ -678,15 +708,19 @@ class STRV(Method):
     name = "STRV"
 
     def __init__(self, ctx, theta0, lr=1e-3, lam=0.5, src="synth", match_norm=False,
-                 clean=False, real_bs=None, synth_bs=None, val_bs=None, **hp):
+                 clean=False, real_bs=None, synth_bs=None, val_bs=None,
+                 t3="none", alpha=0.0, filt=False, **hp):
         super().__init__(ctx, theta0, lr, lam=lam, src=src, match_norm=match_norm,
                          clean=clean, real_bs=real_bs, synth_bs=synth_bs,
-                         val_bs=val_bs, **hp)
+                         val_bs=val_bs, t3=t3, alpha=alpha, filt=filt, **hp)
+        self.t3, self.alpha, self.filt = t3, alpha, filt
         self.lam, self.src = lam, src
         self.match_norm, self.clean = match_norm, clean
         self.real_bs, self.synth_bs, self.val_bs = real_bs, synth_bs, val_bs
         self.counts = {"accept": 0, "reject": 0}
         self.probe = None          # set by the driver at diagnostic steps only
+        self.val_t_hi = float(self.hp.get("val_t_hi", 1.0))
+        self._val = _restrict_t(ctx.val, self.val_t_hi)
         # exact acceptance statistics over EVERY step (not just eval steps)
         self.win = 250
         self.acc_trace: List[float] = []
@@ -709,8 +743,37 @@ class STRV(Method):
         br = self.ctx.real(self.real_bs)
         loss, gr = self.ctx.lg(self.theta, br, "real")
         bt, src, frac_bad = self._trial_batch()
-        gs = self.ctx.g(self.theta, bt, src)
-        gm = (1 - self.lam) * gr + self.lam * gs
+
+        # --- T3-style temporary adaptation (alpha=0 reduces to plain STRV) --
+        trial = self.alpha * self.unit
+        if self.t3 == "real_first" and trial > 0:
+            # phi = theta - alpha g_r ; synthetic gradient at the adapted point
+            phi = self.theta - trial * _nrm(gr)
+            gs = self.ctx.g(phi, bt, src)
+            gm = (1 - self.lam) * gr + self.lam * gs
+        elif self.t3 == "synth_first" and trial > 0:
+            # phi = theta - alpha g_s ; real gradient at the adapted point
+            gs = self.ctx.g(self.theta, bt, src)
+            phi = self.theta - trial * _nrm(gs)
+            gr_t = self.ctx.g(phi, br, "real")
+            gm = (1 - self.lam) * gr_t + self.lam * gs
+        else:
+            gs = self.ctx.g(self.theta, bt, src)
+            gm = (1 - self.lam) * gr + self.lam * gs
+
+        if self.filt:
+            # per-sample filtering of the synthetic batch against a real
+            # verification gradient, before forming the candidate
+            bvf = self.ctx.val(self.val_bs)
+            gvf = self.ctx.g(self.theta, bvf, "val")
+            u = per_sample_utility(self.ctx.fm, self.theta, bt, gvf)
+            w = u.clamp_min(0.0)
+            if float(w.sum()) <= 0:
+                gm = gr
+            else:
+                self.ctx.c.add(src, len(bt), True)
+                gf = weighted_grad(self.ctx.fm, self.theta, bt, w)
+                gm = (1 - self.lam) * gr + self.lam * gf
 
         dr, sr = self.opt.propose(gr)
         ds, ss = self.opt.propose(gm)
@@ -719,7 +782,7 @@ class STRV(Method):
 
         # ONE validation batch, scored for both candidates: identical examples,
         # identical x0 noise, identical timesteps.
-        bv = self.ctx.val(self.val_bs)
+        bv = self._val(self.val_bs)
         Lr = self.ctx.l(self.theta + dr, bv, "val")
         Ls = self.ctx.l(self.theta + ds, bv, "val")
         U = (Lr - Ls).item()
@@ -782,6 +845,66 @@ class OracleCleanMix(Method):
         return dict(train_loss=loss.item(), gnorm=gr.norm().item(), dnorm=d.norm().item())
 
 
+
+class GradFilter(Method):
+    """Selective synthetic gradient filtering (spec section 7).
+
+        u_i = g_v . grad L_i(theta)        (one jvp, exact)
+        w_i = max(0, u_i)
+        g_f = sum_i w_i g_i / sum_i w_i    (one weighted backward)
+        update with (1-lam) g_r + lam g_f
+
+    If every weight is zero the real gradient is used unchanged, with no
+    rescaling.  `alpha > 0` with `t3=real_first` computes the utilities and the
+    filtered gradient at the temporarily adapted point phi = theta - alpha g_r,
+    restoring theta before the update.
+    """
+    name = "grad_filter"
+
+    def __init__(self, ctx, theta0, lr=1e-3, lam=0.5, alpha=0.0, t3="none",
+                 real_bs=None, synth_bs=None, val_bs=None, hard=True, **hp):
+        super().__init__(ctx, theta0, lr, lam=lam, alpha=alpha, t3=t3,
+                         real_bs=real_bs, synth_bs=synth_bs, val_bs=val_bs,
+                         hard=hard, **hp)
+        self.lam, self.alpha, self.t3 = lam, alpha, t3
+        self.real_bs, self.synth_bs, self.val_bs = real_bs, synth_bs, val_bs
+        self.hard = hard
+        self.kept = []
+        self.val_t_hi = float(self.hp.get("val_t_hi", 1.0))
+        self._val = _restrict_t(ctx.val, self.val_t_hi)
+
+    def step(self, it):
+        br = self.ctx.real(self.real_bs)
+        loss, gr = self.ctx.lg(self.theta, br, "real")
+        bs = self.ctx.synth(self.synth_bs)
+        bv = self._val(self.val_bs)
+        gv = self.ctx.g(self.theta, bv, "val")
+
+        phi = self.theta
+        if self.t3 == "real_first" and self.alpha > 0:
+            phi = self.theta - self.alpha * self.unit * _nrm(gr)
+
+        u = per_sample_utility(self.ctx.fm, phi, bs, gv)
+        w = u.clamp_min(0.0) if self.hard else torch.sigmoid(u / (u.std() + 1e-12))
+        frac_kept = float((w > 0).float().mean())
+        self.kept.append(frac_kept)
+
+        if float(w.sum()) <= 0:
+            g = gr                                   # no rescaling, per spec
+        else:
+            self.ctx.c.add("synth", len(bs), True)
+            gf = weighted_grad(self.ctx.fm, phi, bs, w)
+            g = (1 - self.lam) * gr + self.lam * gf
+        d = self._adam(g)
+        fb = float(bs.mode.float().mean()) if bs.mode is not None else float("nan")
+        return dict(train_loss=loss.item(), gnorm=g.norm().item(),
+                    dnorm=d.norm().item(), frac_kept=frac_kept, frac_bad=fb)
+
+    def extras(self):
+        k = torch.tensor(self.kept) if self.kept else torch.zeros(1)
+        return dict(frac_kept_mean=float(k.mean()), frac_kept_final=float(k[-100:].mean()))
+
+
 REGISTRY: Dict[str, type] = {
     "real_only": RealOnly,
     "synth_only": SynthOnly,
@@ -801,4 +924,5 @@ REGISTRY: Dict[str, type] = {
     "C3": C3ModeAware,
     "STRV": STRV,
     "oracle_clean_mix": OracleCleanMix,
+    "grad_filter": GradFilter,
 }

@@ -44,12 +44,17 @@ class BatchSampler:
     """Draws minibatches from a fixed dataset with its own RNG stream."""
 
     def __init__(self, data: Tensor, batch_size: int, seed: int,
-                 mode: Optional[Tensor] = None, device: str = "cpu"):
+                 mode: Optional[Tensor] = None, device: str = "cpu",
+                 t_lo: float = 0.0, t_hi: float = 1.0):
         self.data = data
         self.mode = mode
         self.bs = batch_size
         self.gen = torch.Generator(device=device).manual_seed(seed)
         self.device = device
+        # restrict flow-matching times to [t_lo, t_hi); the analytic velocity
+        # bias v_q - v_p = omega_t(x)(v_bad - v_p) concentrates at small t, so a
+        # verifier can be pointed at the times where corruption is visible.
+        self.t_lo, self.t_hi = t_lo, t_hi
 
     def __call__(self, bs: Optional[int] = None) -> FMBatch:
         bs = self.bs if bs is None else bs
@@ -67,6 +72,8 @@ class BatchSampler:
         x1 = self.data[idx]
         x0 = torch.randn(idx.shape[0], 2, generator=self.gen, device=self.device)
         t = torch.rand(idx.shape[0], generator=self.gen, device=self.device)
+        if (self.t_lo, self.t_hi) != (0.0, 1.0):
+            t = self.t_lo + (self.t_hi - self.t_lo) * t
         m = None if self.mode is None else self.mode[idx]
         return FMBatch(x1, x0, t, m)
 
