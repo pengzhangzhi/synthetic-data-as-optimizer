@@ -247,40 +247,55 @@ def strv_dev():
     return o
 
 
-def strv_stage1(lrs: Dict[str, float], mix_lam: float, seeds=EVAL_SEEDS,
-                rhos=(0.0, 0.25, 0.5)):
-    """Stage 1: establish (or refute) the three required behaviours."""
+def strv_stage1(lrs: Dict[str, float], mix_lam: float, oracle_lam: float = 0.5,
+                strv_lam: float = 0.5, seeds=EVAL_SEEDS,
+                rhos=(0.0, 0.1, 0.25, 0.5, 0.75, 1.0), n_real=64,
+                out="strv_stage1"):
+    """Phase II: STRV against every control required by section 11.
+
+    Regime chosen from Phase I: n_real=64, where clean synthetic data helps
+    (-58%), corrupted synthetic data hurts (+9%), and oracle filtering recovers
+    62% of the gap -- i.e. both positive and negative transfer are present and
+    there is real headroom to compete for.
+    """
     o = []
-    # compute matching against STRV(real_bs=64, synth_bs=16, val_bs=128, 2 evals)
-    u_strv = _flops_unit(64, 16, 64, 2)           # 384 + 96 + 256 = 736
-    u_real = _flops_unit(64)                      # 384
-    ratio = u_strv / u_real
+    # STRV costs 6*64 (real) + 6*16 (synth) + 2*2*64 (two verification forwards)
+    # = 736 per step, against 384 for real-only at batch 64.
+    u_strv = _flops_unit(64, 16, 64, 2)
+    u_real = _flops_unit(64)
+    ratio = u_strv / u_real                      # 1.917
     cm_steps = int(round(STRV_BASE["steps"] * ratio))
     cm_bs = int(round(64 * ratio))
     for rho in rhos:
         for s in seeds:
-            def A(method, hp, tag, **kw):
+            def A(method, hp, tag, lr=None, **kw):
                 d = dict(STRV_BASE); d.update(kw)
-                o.append(dict(d, method=method, hp=hp, lr=lrs.get(method, 1e-3),
-                              seed=s, data_seed=EVAL_DATA_SEED, rho=rho,
-                              out="/work/zp70/synthetic_optimizer/results/strv_stage1",
+                o.append(dict(d, method=method, hp=hp,
+                              lr=lr or lrs.get(method, 1e-3), seed=s,
+                              data_seed=EVAL_DATA_SEED, rho=rho,
+                              n_real_train=kw.pop("n_real_train", n_real),
+                              out=f"/work/zp70/synthetic_optimizer/results/{out}",
                               tag=f"__{tag}__rho{rho}"))
+            # --- the proposed method and its ablations -------------------- #
+            A("STRV", dict(lam=strv_lam), "STRV")
+            A("STRV", dict(lam=strv_lam, match_norm=True), "STRV_normmatch")
+            A("STRV", dict(lam=strv_lam, src="real"), "STRV_realreal")
+            # --- references ------------------------------------------------ #
             A("real_only", dict(real_bs=64), "real_only")
             A("mix", dict(lam=mix_lam), "mix")
-            A("C2", dict(lam0=0.5, mode="grad"), "C2g")
-            A("STRV", dict(lam=0.5), "STRV")
-            A("STRV", dict(lam=0.5, src="real"), "STRV_realreal")      # Control 2
-            A("STRV", dict(lam=0.5, match_norm=True), "STRV_normmatch")
-            A("oracle_clean_mix", dict(lam=mix_lam), "oracle_clean")
-            # Control 1: compute-matched real-only, both ways of spending it
-            A("real_only", dict(real_bs=64), "real_cm_steps", steps=cm_steps)
-            A("real_only", dict(real_bs=cm_bs), "real_cm_batch", real_bs=cm_bs)
-            # Control 3: pooled real data (train + optimization-validation)
-            A("real_only", dict(real_bs=64), "real_pooled", pool_val=True)
+            A("oracle_clean_mix", dict(lam=oracle_lam), "oracle_clean")
+            A("pretrain_ft", dict(), "pretrain_ft")
             A("synth_only", dict(), "synth_only", synth_bs=128)
             A("t3_real", dict(), "t3_real")
+            A("C2", dict(lam0=0.5, mode="grad"), "C2g")
+            # --- compute- and data-matched real-only controls -------------- #
+            A("real_only", dict(real_bs=64), "real_cm_steps", steps=cm_steps)
+            A("real_only", dict(real_bs=cm_bs), "real_cm_batch", real_bs=cm_bs)
+            A("real_only", dict(real_bs=256), "real_bs256", real_bs=256)
+            A("real_only", dict(real_bs=64), "real_30k", steps=30_000)
+            A("real_only", dict(real_bs=64), "real_pooled", pool_val=True)
+            A("C1", dict(cands=["real", "lr_hi", "lr_lo"]), "real_lr_linesearch")
     return o
-
 
 
 def strv_stage3(lrs, mix_lam, seeds=(0, 1, 2)):
@@ -399,6 +414,42 @@ def phase1(seeds=(0, 1, 2), data_seeds=(0,)):
     return o
 
 
+
+def phase1_bias(seeds=(0, 1, 2)):
+    """Experiment 3b: the GOOD synthetic component is itself imperfect.
+
+    With coverage=8 and no shift/scale/skew, q_good is exactly the true
+    distribution, so oracle-filtered mixing measures the LARGEST conceivable
+    headroom (it is equivalent to abundant real data).  Here the good component
+    carries realistic distributional bias, one defect at a time, so the headroom
+    can be re-measured under conditions a real teacher would actually have.
+    """
+    o = []
+    DEFECTS = [("clean", {}),
+               ("shift0.25", dict(mean_shift=0.25)),
+               ("shift0.5", dict(mean_shift=0.5)),
+               ("var0.5", dict(var_scale=0.5)),
+               ("var2.0", dict(var_scale=2.0)),
+               ("skew1.5", dict(weight_skew=1.5)),
+               ("skew2.0", dict(weight_skew=2.0)),
+               ("cov6", dict(coverage=6)),
+               ("cov4", dict(coverage=4))]
+    for s in seeds:
+        for name, kw in DEFECTS:
+            for rho in (0.0, 0.5):
+                for meth, hp, tag in [("mix", dict(lam=0.5), "mix"),
+                                      ("oracle_clean_mix", dict(lam=0.5), "oracle"),
+                                      ("synth_only", dict(), "synth_only")]:
+                    if meth == "oracle_clean_mix" and rho == 0.0:
+                        continue
+                    d = dict(P1_BASE); d.update(kw)
+                    o.append(dict(d, method=meth, hp=hp, lr=1e-3, seed=s, data_seed=0,
+                                  rho=rho,
+                                  out="/work/zp70/synthetic_optimizer/results/p1_bias",
+                                  tag=f"__{tag}__{name}__rho{rho}"))
+    return o
+
+
 def write(path, cl):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "w") as f:
@@ -435,6 +486,8 @@ if __name__ == "__main__":
               strv_stage1(b["lrs"], b["mix_lam"]))
     elif which == "phase1":
         write("configs/p1.jsonl", phase1())
+    elif which == "phase1_bias":
+        write("configs/p1_bias.jsonl", phase1_bias())
     elif which == "strv_stage2":
         b = json.load(open(sys.argv[2]))
         write("configs/strv_stage2.jsonl",
