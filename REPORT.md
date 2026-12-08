@@ -160,3 +160,112 @@ Readings:
   Stage 1d.
 * **The best use of extra compute is more real noise draws**: real-only with
   batch 512 (4x compute) is the best configuration found so far.
+
+### 4b. Re-screening the two methods that were mis-parameterised
+
+Two Stage-1 configurations were not a fair test of their own mechanism, and
+were re-run:
+
+* **A3's `beta` grid was ~10^3 too large.** The curvature action `H_s g` has
+  norm `~lambda_max * ||g||` with `lambda_max ~ 3.5e4` on this loss, so
+  `beta = 0.03` already makes the correction 1000x the gradient; every A3 run
+  diverged to excess risk 1e5-1e7. Re-run with an absolute grid
+  `beta in {1e-5 ... 3e-4}` and a scale-aware variant (correction renormalised
+  to `beta * ||g_r||`).
+* **B3's inner step size defaulted to the outer `lr`**, far too small to build
+  the quadratic model; `K = 1 ... 8` were all numerically indistinguishable from
+  real-only Adam. Re-run with `inner_lr in {3e-5, 1e-4, 3e-4}`, `K in {4, 16}`.
+
+With both fixed (development seeds, lr 1e-3):
+
+| run | excess risk | FLOPs | vs real-only |
+|---|---|---|---|
+| `real_only` (reference) | 0.1374 ± 0.015 | 2.6e11 | — |
+| `A3 beta=0.3 (scale-aware)` | 0.1348 ± 0.001 | 7.8e11 | **-1.9 %** at 3x compute |
+| `A3 beta=3e-4 (absolute)` | 0.1358 ± 0.014 | 7.8e11 | -1.2 % at 3x compute |
+| `B3 K=8 (synthetic curvature)` | 0.1364 ± 0.012 | 2.3e12 | -0.7 % at 9x compute |
+| `B3 K=4 inner_lr 3e-5 (synthetic)` | 0.1376 ± 0.015 | 1.3e12 | +0.1 % |
+| **`B3 K=4 inner_lr 3e-5 (REAL curvature)`** | **0.1320 ± 0.002** | 1.3e12 | **-3.9 %** |
+| `B4 lam=0.5, fresh_bs 1024` | 0.1235 ± 0.015 | 2.6e12 | -10.1 % at 10x compute |
+| `real_only bs 512` | 0.1136 ± 0.014 | 5.2e11 | **-17.3 % at 2x compute** |
+
+Both fixed methods behave sensibly and give a small, real improvement — about
+2 %, the same magnitude the analytic sandbox predicts. But the control settles
+it: **substituting a second real minibatch for the synthetic one makes B3
+strictly better** (0.1320 vs 0.1376), at identical cost. The synthetic data is
+not supplying curvature information the real sample lacks; it is supplying
+slightly worse curvature information.
+
+### 4c. B4: a method the diagnostics asked for, and its measured ceiling
+
+The variance decomposition showed that the real minibatch gradient is
+noise-dominated (`real_mb_var ~ 20` against `||g_pop||^2 ~ 2-4`), and that
+most of that noise comes from the flow-matching noise `z = (x_0, t)` rather
+than from which of the 256 data points were drawn (`real_noise_var ~ 17` of
+`real_mb_var ~ 20`). That suggests using synthetic data as a **control
+variate on the shared noise**:
+
+```
+g = g_r(D_r, z) - lam [ g_s(D_s, z) - g_s(D_s', z') ]
+```
+
+Both bracket terms estimate the same synthetic population gradient, so
+`E[bracket] = 0` **exactly, for any synthetic distribution however biased** —
+the update is unbiased for the real objective by construction, with no
+verifier and no tuning of trust.
+
+The diagnostics also give its ceiling before running it. The measured
+correlation between the real and shared-noise synthetic gradient fluctuations
+is `rho ~ 0.39` (against `rho = -0.04` with independent noise, a clean
+negative control), so the best achievable variance factor is `1 - rho^2 ~ 0.85`:
+a 15 % variance cut for 3x the gradient evaluations. Spending the same 3x on a
+larger real batch cuts variance by 3x. The experiment confirms the prediction:
+B4 does beat plain real-only (0.1235 vs 0.1374) but loses decisively to
+real-only at matched compute (0.1136 at 1/5 of B4's FLOPs).
+
+This is the cleanest single statement of the negative result: **the synthetic
+data is usable, provably unbiased, and still not worth the compute**, because
+the real data is not expensive enough per gradient to make the trade.
+
+---
+
+## 5. The decoupling is real — and that is exactly why it buys so little
+
+The sandbox bias sweep (`linear_sandbox.py`, section 3 output) varies only the
+synthetic target bias `||w_s - w*||`, holding the synthetic input marginal
+fixed. Excess population risk at validation-selected early stopping, with every
+method's hyper-parameters tuned on the same grid budget:
+
+| synthetic target bias | real-only | synth-only | direct mixing | A3 | B3 | B3 (damped) |
+|---|---|---|---|---|---|---|
+| 0 | 0.9184 | **0.0008** | 0.1106 | 0.9114 | 0.9007 | 0.8966 |
+| 1 | 0.9184 | 0.1405 | 0.1841 | 0.9114 | 0.9007 | 0.8966 |
+| 10 | 0.9184 | 6.3854 | 3.7258 | 0.9114 | 0.9007 | 0.8966 |
+| 30 | 0.9184 | 10.3314 | 7.4984 | 0.9114 | 0.9007 | 0.8966 |
+
+Two facts, both exact:
+
+* **Target-based use is unbounded in its downside.** Synthetic-only and direct
+  mixing go from far better than real-only (bias 0) to many times worse
+  (bias ≥ 10). There is no safe mixing weight that does not depend on the bias,
+  which is precisely the quantity we cannot measure without a verifier.
+* **Optimizer-style use is perfectly insensitive to it.** The A3/B3 columns are
+  *identical numbers* across the whole sweep — not approximately, identically.
+  The synthetic targets cancel out of the update algebraically.
+
+So the project's central hypothesis — that distributional accuracy and
+optimization utility can be decoupled — is **true, and provably so for the
+gradient-corrected family**. The disappointment is the magnitude: after
+decoupling, what remains is 0.897 versus 0.918, a **2 % improvement**, because
+the only surviving channel is curvature, and curvature is the cheapest thing to
+estimate from real data. The same sweep shows `B3_realH` (identical algorithm,
+curvature taken from a second *real* minibatch instead of synthetic data)
+matching or beating `B3` in every setting: 0.8874 vs 0.9007 at n = 64, and at
+n = 512 it reaches real-only's risk in 26 steps versus 97.
+
+Where the optimizer-style use does show a real effect is **real-data
+efficiency**, not wall-clock: at n = 32, B3 reaches real-only's best risk after
+353 real-gradient evaluations instead of 1161 (3.3x fewer), at roughly equal
+*total* gradient evaluations. If real-data access, not compute, is the binding
+constraint, that is the shape of the win — and it is a win obtained from the
+synthetic input marginal alone.

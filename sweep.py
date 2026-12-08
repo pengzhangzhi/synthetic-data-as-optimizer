@@ -160,7 +160,7 @@ def stage2_dev():
     return o
 
 
-def stage3(best: Dict[str, Dict], seeds=(0, 1, 2, 3, 4)):
+def stage3(best: Dict[str, Dict], seeds=(0, 1, 2)):
     """Robustness: one factor at a time, strongest methods + controls."""
     o = []
     FACTORS = [
