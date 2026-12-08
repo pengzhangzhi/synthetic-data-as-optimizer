@@ -334,21 +334,29 @@ class B3Surrogate(Method):
     """
     name = "B3"
 
-    def __init__(self, ctx, theta0, lr=1e-3, K=4, inner_lr=None, outer="adam", **hp):
-        super().__init__(ctx, theta0, lr, K=K, inner_lr=inner_lr, outer=outer, **hp)
+    def __init__(self, ctx, theta0, lr=1e-3, K=4, inner_lr=None, outer="adam",
+                 inner_src="synth", **hp):
+        super().__init__(ctx, theta0, lr, K=K, inner_lr=inner_lr, outer=outer,
+                         inner_src=inner_src, **hp)
         self.K = K
         self.inner_lr = lr if inner_lr is None else inner_lr
         self.outer = outer
+        self.isrc = inner_src
 
     def step(self, it):
-        br, bs = self.ctx.real(), self.ctx.synth()
+        br = self.ctx.real()
         loss, gr = self.ctx.lg(self.theta, br, "real")
-        gs0 = self.ctx.g(self.theta, bs, "synth")
+        # the inner quadratic model is built from synthetic data (proposed) or
+        # from a second real minibatch (control: is it the SYNTHETIC curvature
+        # that matters, or just the inner quadratic-model loop?)
+        bs = self.ctx.synth() if self.isrc == "synth" else self.ctx.real()
+        gs0 = self.ctx.g(self.theta, bs, self.isrc if self.isrc == "synth" else "real")
         b = gs0 - gr
         phi = self.theta
         drift = []
         for k in range(self.K):
-            gk = gs0 if k == 0 else self.ctx.g(phi, bs, "synth")
+            gk = gs0 if k == 0 else self.ctx.g(phi, bs,
+                                               "synth" if self.isrc == "synth" else "real")
             gcorr = gk - b
             drift.append(gcorr.norm().item())
             phi = phi - self.inner_lr * gcorr
@@ -449,6 +457,8 @@ class C1Select(Method):
     name = "C1"
 
     CANDS = ["real", "mix25", "mix50", "B1", "A1", "A3", "none"]
+    # candidates needing a synthetic gradient
+    SYNTH_CANDS = ("mix25", "mix50", "mix75", "B1", "A1", "A3", "B4")
 
     def __init__(self, ctx, theta0, lr=1e-3, cands=None, match_norm=True,
                  trial=1.0, beta=0.1, lam=0.5, **hp):
@@ -460,7 +470,7 @@ class C1Select(Method):
         trial = self.hp["trial"] * self.unit
         br = self.ctx.real()
         loss, gr = self.ctx.lg(self.theta, br, "real")
-        need_s = any(c not in ("real", "none", "lr_hi", "lr_lo") for c in self.hp["cands"])
+        need_s = any(c in self.SYNTH_CANDS for c in self.hp["cands"])
         gs = self.ctx.g(self.theta, self.ctx.synth(), "synth") if need_s else None
         out = {}
         for c in self.hp["cands"]:
@@ -478,6 +488,10 @@ class C1Select(Method):
             elif c == "B1":
                 lam = self.hp["lam"]
                 out[c] = self.opt.propose(gr, (1 - lam) * gr * gr + lam * gs * gs)
+            elif c == "B4":
+                shared = FMBatch(self.ctx.synth().x1[:len(br)], br.x0, br.t)
+                g_sh = self.ctx.g(self.theta, shared, "synth")
+                out[c] = self.opt.propose(gr - 0.5 * (g_sh - gs))
             elif c == "A1":
                 phi = self.theta - trial * _nrm(gs)
                 gt = self.ctx.g(phi, br, "real")
@@ -488,9 +502,9 @@ class C1Select(Method):
                 g0 = self.ctx.g(self.theta, bsy, "synth")
                 g1 = self.ctx.g(self.theta - eta_abs * gr, bsy, "synth")
                 cs = (g0 - g1) / eta_abs
-                corr = self.hp["beta"] * cs
-                if corr.norm() > gr.norm():
-                    corr = corr * (gr.norm() / corr.norm())
+                # scale-aware: correction norm = beta * ||g_r|| (the raw
+                # curvature action is ~1e4 times larger than the gradient)
+                corr = self.hp["beta"] * gr.norm() * cs / (cs.norm() + 1e-12)
                 out[c] = self.opt.propose(gr - corr)
             else:
                 raise ValueError(c)

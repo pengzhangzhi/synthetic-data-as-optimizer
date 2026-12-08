@@ -56,6 +56,53 @@ def agg(runs: List[Dict]) -> Dict[str, Dict]:
     return out
 
 
+TAUS = [1.0, 0.5, 0.3, 0.2, 0.15]
+
+
+def cost_to_target(runs: List[Dict], taus=TAUS) -> Dict[str, Dict]:
+    """Compute (steps / FLOPs / wall / real-sample evaluations) needed to first
+    reach a fixed excess-risk threshold.  Runs that never reach it count as inf
+    and the group is reported as the fraction of seeds that reached it."""
+    g = defaultdict(list)
+    for r in runs:
+        g[key_of(r)].append(r)
+    out = {}
+    for k, rs in g.items():
+        d = {}
+        for tau in taus:
+            hits = []
+            for r in rs:
+                h = next((x for x in r["history"] if x["excess_risk"] <= tau), None)
+                hits.append(h)
+            frac = sum(h is not None for h in hits) / len(hits)
+            d[f"frac_{tau}"] = frac
+            for q in ("step", "flops", "wall", "real_exposure"):
+                vals = [h[q] for h in hits if h is not None]
+                d[f"{q}_{tau}"] = (sum(vals) / len(vals)) if vals else float("inf")
+        out[k] = d
+    return out
+
+
+def table_cost(runs, taus=TAUS, sort_tau=0.2, top=None) -> str:
+    c = cost_to_target(runs, taus)
+    rows = sorted(c.items(), key=lambda kv: (-kv[1][f"frac_{sort_tau}"],
+                                             kv[1][f"flops_{sort_tau}"]))
+    if top:
+        rows = rows[:top]
+    w = max(len(k) for k in c) + 1
+    head = (f"{'run':<{w}}" + "".join(f"{'tau=' + str(t):>26}" for t in taus))
+    sub = (f"{'':<{w}}" + "".join(f"{'frac':>6}{'steps':>8}{'Gflops':>12}" for t in taus))
+    lines = [head, sub, "-" * len(sub)]
+    for k, d in rows:
+        s = f"{k:<{w}}"
+        for t in taus:
+            fl = d[f"flops_{t}"]
+            s += (f"{d[f'frac_{t}']:>6.2f}{d[f'step_{t}']:>8.0f}"
+                  f"{(fl / 1e9 if fl < float('inf') else float('inf')):>12.1f}")
+        lines.append(s)
+    return "\n".join(lines)
+
+
 def table(a: Dict[str, Dict], sort="excess_risk", top=None, cols=None) -> str:
     cols = cols or ["excess_risk", "test_fm", "swd", "mode_tv", "missing_mode_mass",
                     "modes_recovered", "flops", "wall"]
@@ -82,6 +129,24 @@ def table(a: Dict[str, Dict], sort="excess_risk", top=None, cols=None) -> str:
     return "\n".join(lines)
 
 
+def md_table(a: Dict[str, Dict], sort="excess_risk", names=None) -> str:
+    rows = sorted(a.items(), key=lambda kv: kv[1][sort])
+    hdr = ("| Method | Excess risk | Test FM loss | SWD | Mode TV | Missing-mode mass "
+           "| Modes rec. | Wall (s) | FLOPs |")
+    sep = "|---|---|---|---|---|---|---|---|---|"
+    out = [hdr, sep]
+    for k, d in rows:
+        nm = (names or {}).get(k, k)
+        out.append(
+            f"| `{nm}` | {d['excess_risk']:.4f} ± {d['excess_risk_sd']:.4f} "
+            f"| {d['test_fm']:.4f} ± {d['test_fm_sd']:.4f} "
+            f"| {d['swd']:.4f} ± {d['swd_sd']:.4f} "
+            f"| {d['mode_tv']:.4f} ± {d['mode_tv_sd']:.4f} "
+            f"| {d['missing_mode_mass']:.4f} ± {d['missing_mode_mass_sd']:.4f} "
+            f"| {d['modes_recovered']:.2f} | {d['wall']:.0f} | {d['flops']:.2e} |")
+    return "\n".join(out)
+
+
 FAMILY = re.compile(r"^([A-Za-z0-9_]+?)(__|$)")
 
 
@@ -96,7 +161,18 @@ def family(k: str, d: Dict) -> str:
             return f"real_steps{d['steps']}"
         return "real_only"
     if m == "B3":
-        return f"B3_{d['hp'].get('outer','adam')}"
+        return (f"B3_{d['hp'].get('outer','adam')}"
+                + ("_realH" if d["hp"].get("inner_src", "synth") == "real" else ""))
+    if m == "A3":
+        cs = d["hp"].get("curv_src", "synth")
+        return "A3" if cs == "synth" else f"A3_{cs}"
+    if m == "B4":
+        return "B4"
+    if m == "C1":
+        c = d["hp"].get("cands", [])
+        if set(c) <= {"real", "lr_hi", "lr_lo", "none"}:
+            return "C1_realonly_linesearch"
+        return "C1"
     return m
 
 
@@ -126,6 +202,10 @@ if __name__ == "__main__":
     a = agg(runs)
     print(f"# {len(runs)} runs, {len(a)} configs in {d}\n")
     print(table(a))
+    print("\n# compute needed to first reach an excess-risk threshold")
+    print(table_cost(runs))
+    if "--md" in sys.argv:
+        print("\n" + md_table(a))
     if len(sys.argv) > 2 and sys.argv[2] == "--select":
         sel = select(a)
         print("\n# dev-selected per family")

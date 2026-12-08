@@ -27,7 +27,7 @@ def _order(a: Dict) -> List[str]:
 def fig_distributions(out, coverage=5, mean_shift=0.0, var_scale=1.0):
     d = build_data(n_synth=20000, n_test=20000, coverage=coverage,
                    mean_shift=mean_shift, var_scale=var_scale)
-    fig, ax = plt.subplots(1, 3, figsize=(9, 3))
+    fig, ax = plt.subplots(1, 3, figsize=(9, 3), layout="constrained")
     ax[0].scatter(*d.test[:20000].T, s=1, alpha=.2, c="k"); ax[0].set_title("real (population)")
     ax[1].scatter(*d.real_train.T, s=6, c=d.real_train_mode, cmap="tab10")
     ax[1].set_title(f"real train (n={len(d.real_train)}, stratified)")
@@ -92,7 +92,7 @@ def fig_curves(resdir, out, keys=None, logy=True):
                                 ("flops", "fig5_risk_vs_flops", "training FLOPs"),
                                 ("real_exposure", "fig5b_risk_vs_real_exposure",
                                  "real sample-evaluations")]:
-        fig, axs = plt.subplots(1, 2, figsize=(8.5, 3.2))
+        fig, axs = plt.subplots(1, 2, figsize=(8.5, 3.2), layout="constrained")
         for ykey, ax in zip(["excess_risk", "missing_mode_mass"], axs):
             c = _curves(runs, xkey, ykey)
             for i, k in enumerate(order):
@@ -170,7 +170,8 @@ def fig_diagnostics(resdir, out, keys=None):
         return
     n = len(DIAG)
     cols = 4; rows = math.ceil(n / cols)
-    fig, axes = plt.subplots(rows, cols, figsize=(3.0 * cols, 2.3 * rows), squeeze=False)
+    fig, axes = plt.subplots(rows, cols, figsize=(3.0 * cols, 2.5 * rows),
+                             squeeze=False, layout="constrained")
     for j, q in enumerate(DIAG):
         ax = axes[j // cols][j % cols]
         for i, k in enumerate(ks):
@@ -200,7 +201,7 @@ def fig_factor(resdir, out, factor, fname, xlabel, logx=False):
             steps=r["config"]["steps"]))
         k = r["config"]["tag"].split("__")[-1] or k
         g[k][r["config"][factor]].append(r["final"])
-    fig, axs = plt.subplots(1, 3, figsize=(11, 3.1))
+    fig, axs = plt.subplots(1, 3, figsize=(11, 3.1), layout="constrained")
     for i, (k, byv) in enumerate(sorted(g.items())):
         xs = sorted(byv)
         for ax, q in zip(axs, ["excess_risk", "swd", "missing_mode_mass"]):
@@ -229,7 +230,7 @@ def fig_selection(resdir, out):
         rows.append((k, r["config"]["seed"], hist, cands, r["selection_counts"]))
     if not rows:
         return
-    fig, axes = plt.subplots(1, 2, figsize=(10, 3.2))
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.2), layout="constrained")
     labs = sorted({k for k, *_ in rows})
     for i, k in enumerate(labs):
         rs = [r for r in rows if r[0] == k]
