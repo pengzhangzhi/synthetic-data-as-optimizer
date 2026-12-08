@@ -1,0 +1,227 @@
+{
+ "A1": {
+  "method": "A1",
+  "lr": 0.0003,
+  "hp": {
+   "trial": 0.25
+  },
+  "extra": {},
+  "dev_metric": 0.17455072700977325,
+  "dev_key": "A1__lr0.0003_trial0.25"
+ },
+ "A3": {
+  "method": "A3",
+  "lr": 0.001,
+  "hp": {
+   "beta": 0.3,
+   "eta": 1.0,
+   "beta_mode": "rel"
+  },
+  "extra": {},
+  "dev_metric": 0.13484443724155426,
+  "dev_key": "A3__lr0.001_beta0.3_beta_moderel_eta1.0"
+ },
+ "B1": {
+  "method": "B1",
+  "lr": 0.001,
+  "hp": {
+   "lam": 1.0
+  },
+  "extra": {},
+  "dev_metric": 0.14052677154541016,
+  "dev_key": "B1__lr0.001_lam1.0"
+ },
+ "B3_adam": {
+  "method": "B3",
+  "lr": 0.001,
+  "hp": {
+   "K": 8,
+   "outer": "adam"
+  },
+  "extra": {},
+  "dev_metric": 0.13636744022369385,
+  "dev_key": "B3__lr0.001_K8_outeradam"
+ },
+ "B3_adam_realH": {
+  "method": "B3",
+  "lr": 0.001,
+  "hp": {
+   "K": 4,
+   "outer": "adam",
+   "inner_lr": 3e-05,
+   "inner_src": "real"
+  },
+  "extra": {},
+  "dev_metric": 0.1320033296942711,
+  "dev_key": "B3__lr0.001_K4_inner_lr3e-05_inner_srcreal_outeradam"
+ },
+ "B3_sgd": {
+  "method": "B3",
+  "lr": 0.003,
+  "hp": {
+   "K": 8,
+   "outer": "sgd"
+  },
+  "extra": {},
+  "dev_metric": 0.18827683478593826,
+  "dev_key": "B3__lr0.003_K8_outersgd"
+ },
+ "B4": {
+  "method": "B4",
+  "lr": 0.001,
+  "hp": {
+   "lam": 0.5,
+   "fresh_bs": 1024
+  },
+  "extra": {},
+  "dev_metric": 0.12348176911473274,
+  "dev_key": "B4__lr0.001_fresh_bs1024_lam0.5"
+ },
+ "mix": {
+  "method": "mix",
+  "lr": 0.001,
+  "hp": {
+   "lam": 0.25
+  },
+  "extra": {},
+  "dev_metric": 0.19229859858751297,
+  "dev_key": "mix__lr0.001_lam0.25"
+ },
+ "pretrain_ft": {
+  "method": "pretrain_ft",
+  "lr": 0.001,
+  "hp": {
+   "frac": 0.25
+  },
+  "extra": {},
+  "dev_metric": 0.13897619396448135,
+  "dev_key": "pretrain_ft__lr0.001_frac0.25"
+ },
+ "real_pooled": {
+  "method": "real_only",
+  "lr": 0.001,
+  "hp": {},
+  "extra": {
+   "pool_val": true
+  },
+  "dev_metric": 0.1487957462668419,
+  "dev_key": "real_only__lr0.001_pool_valTrue"
+ },
+ "real_bs1024": {
+  "method": "real_only",
+  "lr": 0.003,
+  "hp": {},
+  "extra": {
+   "real_bs": 1024
+  },
+  "dev_metric": 0.11357446014881134,
+  "dev_key": "real_only__lr0.003_real_bs1024"
+ },
+ "real_bs256": {
+  "method": "real_only",
+  "lr": 0.003,
+  "hp": {},
+  "extra": {
+   "real_bs": 256
+  },
+  "dev_metric": 0.11357446014881134,
+  "dev_key": "real_only__lr0.003_real_bs256"
+ },
+ "real_bs384": {
+  "method": "real_only",
+  "lr": 0.001,
+  "hp": {},
+  "extra": {
+   "steps": 30000,
+   "real_bs": 384
+  },
+  "dev_metric": 0.08560289442539215,
+  "dev_key": "real_only__lr0.001_real_bs384_steps30000"
+ },
+ "real_bs512": {
+  "method": "real_only",
+  "lr": 0.003,
+  "hp": {},
+  "extra": {
+   "real_bs": 512
+  },
+  "dev_metric": 0.11357446014881134,
+  "dev_key": "real_only__lr0.003_real_bs512"
+ },
+ "real_only": {
+  "method": "real_only",
+  "lr": 0.001,
+  "hp": {},
+  "extra": {},
+  "dev_metric": 0.13740093261003494,
+  "dev_key": "real_only__lr0.001"
+ },
+ "real_steps20000": {
+  "method": "real_only",
+  "lr": 0.001,
+  "hp": {},
+  "extra": {
+   "steps": 20000
+  },
+  "dev_metric": 0.11838247999548912,
+  "dev_key": "real_only__lr0.001_steps20000"
+ },
+ "real_steps30000": {
+  "method": "real_only",
+  "lr": 0.001,
+  "hp": {},
+  "extra": {
+   "steps": 30000
+  },
+  "dev_metric": 0.09826511144638062,
+  "dev_key": "real_only__lr0.001_steps30000"
+ },
+ "real_steps40000": {
+  "method": "real_only",
+  "lr": 0.001,
+  "hp": {},
+  "extra": {
+   "steps": 40000
+  },
+  "dev_metric": 0.09685754403471947,
+  "dev_key": "real_only__lr0.001_steps40000"
+ },
+ "real_steps5000": {
+  "method": "real_only",
+  "lr": 0.001,
+  "hp": {},
+  "extra": {
+   "steps": 5000
+  },
+  "dev_metric": 0.20853865146636963,
+  "dev_key": "real_only__lr0.001_steps5000"
+ },
+ "real_sgd": {
+  "method": "real_sgd",
+  "lr": 0.01,
+  "hp": {
+   "K": 4
+  },
+  "extra": {},
+  "dev_metric": 0.128345288336277,
+  "dev_key": "real_sgd__lr0.01_K4"
+ },
+ "synth_only": {
+  "method": "synth_only",
+  "lr": 0.001,
+  "hp": {},
+  "extra": {},
+  "dev_metric": 9.659855365753174,
+  "dev_key": "synth_only__lr0.001"
+ },
+ "t3_real": {
+  "method": "t3_real",
+  "lr": 0.001,
+  "hp": {
+   "trial": 2.0
+  },
+  "extra": {},
+  "dev_metric": 0.12492956966161728,
+  "dev_key": "t3_real__lr0.001_trial2.0"
+ }
+}

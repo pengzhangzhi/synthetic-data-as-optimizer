@@ -122,6 +122,19 @@ def stage1d_dev():
     return o
 
 
+def stage1e_dev():
+    """Baseline-6 control re-run after the batch-sampler fix: batches larger
+    than the 256-point real set now give independent noise draws per copy."""
+    o = []
+    A = dict(seeds=DEV_SEEDS, data_seed=DEV_DATA_SEED,
+             out="/work/zp70/synthetic_optimizer/results/stage1_dev")
+    for bs in (256, 512, 1024, 2048):
+        o += cfgs("real_only", [{}], real_bs=bs, **A)
+    o += cfgs("real_only", [{}], real_bs=512, steps=30_000, **A)
+    o += cfgs("B4", [dict(lam=0.5, fresh_bs=1024)], real_bs=512, **A)
+    return o
+
+
 def stage2_dev():
     """Mechanism investigation (dev seeds)."""
     o = []
@@ -208,6 +221,8 @@ if __name__ == "__main__":
         write("configs/stage1c_dev.jsonl", stage1c_dev())
     elif which == "stage1d_dev":
         write("configs/stage1d_dev.jsonl", stage1d_dev())
+    elif which == "stage1e_dev":
+        write("configs/stage1e_dev.jsonl", stage1e_dev())
     elif which == "stage2_dev":
         write("configs/stage2_dev.jsonl", stage2_dev())
     elif which == "stage2_eval":

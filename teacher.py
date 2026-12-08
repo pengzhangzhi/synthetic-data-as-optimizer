@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib, json, os
 import torch
 
-CACHE = "results/_teacher_cache"
+CACHE = "/work/zp70/synthetic_optimizer/results/_teacher_cache"
 
 
 def teacher_synthetic(cfg, data, dev, steps=4000, lr=1e-3, bs=128, heun_steps=50,
@@ -38,5 +38,7 @@ def teacher_synthetic(cfg, data, dev, steps=4000, lr=1e-3, bs=128, heun_steps=50
         m.step(i)
     g = torch.Generator(device=dev).manual_seed(teacher_seed + 1)
     x = heun_sample(fm, m.theta, cfg.n_synth, heun_steps, g, device=dev)
-    torch.save(dict(x=x.cpu(), key=key), path)
+    tmp = path + f".tmp{os.getpid()}"
+    torch.save(dict(x=x.cpu(), key=key), tmp)
+    os.replace(tmp, path)   # atomic: workers may race on the same cache entry
     return x

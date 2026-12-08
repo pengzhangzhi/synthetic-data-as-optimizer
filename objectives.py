@@ -55,7 +55,13 @@ class BatchSampler:
         bs = self.bs if bs is None else bs
         n = self.data.shape[0]
         if bs >= n:
-            idx = torch.arange(n, device=self.device)
+            # dataset smaller than the batch: use every point ceil(bs/n) times and
+            # draw INDEPENDENT flow-matching noise for each copy.  This is the
+            # Baseline-6 control "spend extra compute on more real noise draws":
+            # it is the cheapest way to cut the dominant variance component
+            # without any new real data.
+            reps = -(-bs // n)
+            idx = torch.arange(n, device=self.device).repeat(reps)[:bs]
         else:
             idx = torch.randint(n, (bs,), generator=self.gen, device=self.device)
         x1 = self.data[idx]

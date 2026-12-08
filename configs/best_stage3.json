@@ -1,0 +1,76 @@
+{
+ "real_only": {
+  "method": "real_only",
+  "lr": 0.001,
+  "hp": {},
+  "extra": {}
+ },
+ "real_bs512": {
+  "method": "real_only",
+  "lr": 0.001,
+  "hp": {},
+  "extra": {
+   "real_bs": 512
+  }
+ },
+ "mix": {
+  "method": "mix",
+  "lr": 0.001,
+  "hp": {
+   "lam": 0.25
+  },
+  "extra": {}
+ },
+ "B1": {
+  "method": "B1",
+  "lr": 0.001,
+  "hp": {
+   "lam": 1.0
+  },
+  "extra": {}
+ },
+ "A3": {
+  "method": "A3",
+  "lr": 0.001,
+  "hp": {
+   "beta": 0.3,
+   "eta": 1.0,
+   "beta_mode": "rel"
+  },
+  "extra": {}
+ },
+ "B3": {
+  "method": "B3",
+  "lr": 0.001,
+  "hp": {
+   "K": 8,
+   "outer": "adam"
+  },
+  "extra": {}
+ },
+ "B4": {
+  "method": "B4",
+  "lr": 0.001,
+  "hp": {
+   "lam": 0.5,
+   "fresh_bs": 1024
+  },
+  "extra": {}
+ },
+ "C2g": {
+  "method": "C2",
+  "lr": 0.001,
+  "hp": {
+   "lam_lr": 0.05,
+   "lam0": 0.5,
+   "mode": "g"
+  },
+  "extra": {}
+ },
+ "synth_only": {
+  "method": "synth_only",
+  "lr": 0.001,
+  "hp": {},
+  "extra": {}
+ }
+}
