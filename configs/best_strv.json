@@ -1,0 +1,12 @@
+{
+ "lrs": {
+  "real_only": 0.001,
+  "mix": 0.0003,
+  "STRV": 0.001,
+  "C2": 0.001,
+  "oracle_clean_mix": 0.001
+ },
+ "mix_lam": 0.1,
+ "oracle_lam": 0.25,
+ "strv_lam": 0.5
+}

@@ -181,3 +181,52 @@ measures the *largest conceivable* headroom. A real teacher is imperfect even on
 its good component. Experiment 3b (section 5) re-measures the headroom with a
 defective good component; the honest target for any method is that number, not
 this one.
+
+## 5. Experiment 3b: the headroom is mostly an artifact of a perfect teacher
+
+Section 4's 61.6% assumes `q_good` is exactly `p`. Here the good component
+carries one realistic defect at a time, at n_real = 64. "Oracle" is mixing over
+only the uncorrupted samples, i.e. the best any sample-level filter could do.
+Headroom is `(R_real_only - R_oracle) / R_real_only` with
+`R_real_only = 0.2703`.
+
+| defect in `q_good` | synthetic-only | mix (rho=0) | mix (rho=0.5) | **oracle (rho=0.5)** | **headroom** |
+|---|---|---|---|---|---|
+| none (`q_good` = `p`) | 0.1287 | 0.1251 | 0.4582 | **0.1147** | **+57.6%** |
+| mode centres shifted 0.25 | 0.2536 | 0.1510 | 0.4609 | 0.1545 | +42.9% |
+| mode centres shifted 0.5 | 0.7464 | 0.2206 | 0.4837 | 0.2319 | +14.2% |
+| mode sigma x0.5 | 0.2836 | 0.2072 | 0.4937 | 0.1975 | +26.9% |
+| mode sigma x2.0 | 0.3570 | 0.2024 | 0.4902 | 0.1948 | +27.9% |
+| mode weights skewed 1.5^k | 1.4641 | 0.4464 | 0.7819 | 0.4448 | **-64.6%** |
+| mode weights skewed 2.0^k | 3.3293 | 0.8204 | 0.9523 | 0.7790 | **-188.2%** |
+| covers 6 of 8 modes | 4.9691 | 0.3050 | 0.4128 | 0.2989 | **-10.6%** |
+| covers 4 of 8 modes | 21.068 | 0.7065 | 0.3470 | 0.6690 | **-147.5%** |
+
+This is the most consequential result in Phase I.
+
+* **The large headroom is an artifact of `q_good = p`.** A displacement of 0.5
+  (1.7 sigma) in the mode centres cuts it from 58% to 14%. Note the defect
+  magnitudes: `skew 1.5^k` means a 17x frequency ratio across the 8 modes and
+  `2.0^k` means 128x, so these are severe — but mode-frequency error is exactly
+  the defect real teachers have, and it is the one case where the oracle is
+  **worse than ignoring synthetic data entirely**.
+* **Perfect sample-level filtering can be actively harmful.** In four of nine
+  conditions the oracle loses to real-only. A filter removes samples that are
+  *individually* fabricated; it cannot repair a good component whose
+  *aggregate* shape is wrong. Nothing that selects among synthetic samples —
+  including STRV — can exceed this bound.
+* **Hallucination is inherited at `lambda x rho` regardless of the defect.** The
+  mix rho=0.5 column holds 0.24-0.27 across every row. The two failure modes are
+  independent: filtering fixes hallucination, nothing fixes a mis-shaped teacher.
+* **Corruption can *help* an incomplete teacher.** At coverage 4, mixing with
+  50% hallucinated data (0.3470) beats mixing with clean-but-incomplete data
+  (0.7065). The hallucinated modes sit in the arc the good component is missing,
+  so fabricated mass in roughly the right place beats no mass at all. "Corrupted"
+  is not a well-ordered axis: what matters is the total distance from `p`, not
+  the provenance of the error.
+
+**Consequence for Phase II.** The honest target for a verification method is not
+57.6%. It is 14-43% for a teacher with displaced or mis-scaled modes, and
+negative for one with wrong mode frequencies or missing modes. STRV is therefore
+evaluated below against both the `q_good = p` case (where there is a large prize)
+and the realistic cases (where there may be none).

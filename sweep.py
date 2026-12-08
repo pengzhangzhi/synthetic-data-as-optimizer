@@ -250,7 +250,7 @@ def strv_dev():
 def strv_stage1(lrs: Dict[str, float], mix_lam: float, oracle_lam: float = 0.5,
                 strv_lam: float = 0.5, seeds=EVAL_SEEDS,
                 rhos=(0.0, 0.1, 0.25, 0.5, 0.75, 1.0), n_real=64,
-                out="strv_stage1"):
+                out="strv_stage1", data_seeds=(EVAL_DATA_SEED,), core_only=False):
     """Phase II: STRV against every control required by section 11.
 
     Regime chosen from Phase I: n_real=64, where clean synthetic data helps
@@ -267,15 +267,17 @@ def strv_stage1(lrs: Dict[str, float], mix_lam: float, oracle_lam: float = 0.5,
     cm_steps = int(round(STRV_BASE["steps"] * ratio))
     cm_bs = int(round(64 * ratio))
     for rho in rhos:
+      for ds in data_seeds:
         for s in seeds:
             def A(method, hp, tag, lr=None, **kw):
                 d = dict(STRV_BASE); d.update(kw)
                 o.append(dict(d, method=method, hp=hp,
                               lr=lr or lrs.get(method, 1e-3), seed=s,
-                              data_seed=EVAL_DATA_SEED, rho=rho,
+                              data_seed=ds, rho=rho,
                               n_real_train=kw.pop("n_real_train", n_real),
                               out=f"/work/zp70/synthetic_optimizer/results/{out}",
-                              tag=f"__{tag}__rho{rho}"))
+                              tag=f"__{tag}__rho{rho}"
+                                  + ("" if ds == EVAL_DATA_SEED else f"__d{ds}")))
             # --- the proposed method and its ablations -------------------- #
             A("STRV", dict(lam=strv_lam), "STRV")
             A("STRV", dict(lam=strv_lam, match_norm=True), "STRV_normmatch")
@@ -283,7 +285,11 @@ def strv_stage1(lrs: Dict[str, float], mix_lam: float, oracle_lam: float = 0.5,
             # --- references ------------------------------------------------ #
             A("real_only", dict(real_bs=64), "real_only")
             A("mix", dict(lam=mix_lam), "mix")
+            for L in (0.25, 0.5):
+                A("mix", dict(lam=L), f"mix_lam{L}")
             A("oracle_clean_mix", dict(lam=oracle_lam), "oracle_clean")
+            if core_only:
+                continue
             A("pretrain_ft", dict(), "pretrain_ft")
             A("synth_only", dict(), "synth_only", synth_bs=128)
             A("t3_real", dict(), "t3_real")
