@@ -200,6 +200,205 @@ def stage3(best: Dict[str, Dict], seeds=(0, 1, 2)):
     return o
 
 
+
+# ---------------------------------------------------------------- STRV ---- #
+# Scarcity regime from the previous study's one positive window: 64 real points.
+STRV_BASE = dict(steps=10_000, n_real_train=64, n_real_val=64,
+                 real_bs=64, synth_bs=16, val_bs=64,
+                 coverage=8, n_synth=100_000, n_test=100_000, stratified=True,
+                 eval_every=250, full_eval_every=1000, diag_every=0,
+                 strv_probe_every=500, device="cuda")
+
+# per-step FLOPs in units of n_params, from Counters.flops:
+#   real-only(bs)      = 6*bs
+#   STRV(r,s,v)        = 6*r + 6*s + 2*(2*v)        [two validation forwards]
+def _flops_unit(real_bs, synth_bs=0, val_bs=0, n_val_evals=0):
+    return 6 * real_bs + 6 * synth_bs + 2 * n_val_evals * val_bs
+
+
+def strv_dev():
+    """Hyper-parameter selection on development seeds/data only."""
+    o = []
+    for rho in (0.0, 0.5):
+        A = dict(seeds=DEV_SEEDS, data_seed=DEV_DATA_SEED,
+                 out="/work/zp70/synthetic_optimizer/results/strv_dev")
+        def add_(method, hps, lrs, extra=None, tagf=None):
+            for hp in hps:
+                for lr in lrs:
+                    for sd in A["seeds"]:
+                        d = dict(STRV_BASE); d.update(extra or {})
+                        t = tagf(hp, lr) if tagf else ""
+                        o.append(dict(d, method=method, hp=hp, lr=lr, seed=sd,
+                                      data_seed=A["data_seed"], rho=rho,
+                                      out=A["out"], tag=f"__rho{rho}_lr{lr:g}{t}"))
+        add_("real_only", [dict(real_bs=64)], [3e-4, 1e-3, 3e-3])
+        add_("real_only", [dict(real_bs=64)], [1e-3], extra=dict(pool_val=True),
+             tagf=lambda h, l: "_pooled")
+        add_("real_only", [dict(real_bs=128)], [3e-4, 1e-3, 3e-3],
+             tagf=lambda h, l: "_rb128")
+        add_("mix", [dict(lam=x) for x in (0.1, 0.25, 0.5, 0.75, 0.9)],
+             [3e-4, 1e-3, 3e-3], tagf=lambda h, l: f"_lam{h['lam']}")
+        add_("STRV", [dict(lam=0.5)], [3e-4, 1e-3, 3e-3],
+             tagf=lambda h, l: "_lam0.5")
+        add_("oracle_clean_mix", [dict(lam=x) for x in (0.25, 0.5, 0.75)],
+             [3e-4, 1e-3, 3e-3], tagf=lambda h, l: f"_oracle_lam{h['lam']}")
+        add_("C2", [dict(lam0=0.5, mode="grad")], [1e-3, 3e-3],
+             tagf=lambda h, l: "_C2g")
+    return o
+
+
+def strv_stage1(lrs: Dict[str, float], mix_lam: float, seeds=EVAL_SEEDS,
+                rhos=(0.0, 0.25, 0.5)):
+    """Stage 1: establish (or refute) the three required behaviours."""
+    o = []
+    # compute matching against STRV(real_bs=64, synth_bs=16, val_bs=128, 2 evals)
+    u_strv = _flops_unit(64, 16, 64, 2)           # 384 + 96 + 256 = 736
+    u_real = _flops_unit(64)                      # 384
+    ratio = u_strv / u_real
+    cm_steps = int(round(STRV_BASE["steps"] * ratio))
+    cm_bs = int(round(64 * ratio))
+    for rho in rhos:
+        for s in seeds:
+            def A(method, hp, tag, **kw):
+                d = dict(STRV_BASE); d.update(kw)
+                o.append(dict(d, method=method, hp=hp, lr=lrs.get(method, 1e-3),
+                              seed=s, data_seed=EVAL_DATA_SEED, rho=rho,
+                              out="/work/zp70/synthetic_optimizer/results/strv_stage1",
+                              tag=f"__{tag}__rho{rho}"))
+            A("real_only", dict(real_bs=64), "real_only")
+            A("mix", dict(lam=mix_lam), "mix")
+            A("C2", dict(lam0=0.5, mode="grad"), "C2g")
+            A("STRV", dict(lam=0.5), "STRV")
+            A("STRV", dict(lam=0.5, src="real"), "STRV_realreal")      # Control 2
+            A("STRV", dict(lam=0.5, match_norm=True), "STRV_normmatch")
+            A("oracle_clean_mix", dict(lam=mix_lam), "oracle_clean")
+            # Control 1: compute-matched real-only, both ways of spending it
+            A("real_only", dict(real_bs=64), "real_cm_steps", steps=cm_steps)
+            A("real_only", dict(real_bs=cm_bs), "real_cm_batch", real_bs=cm_bs)
+            # Control 3: pooled real data (train + optimization-validation)
+            A("real_only", dict(real_bs=64), "real_pooled", pool_val=True)
+            A("synth_only", dict(), "synth_only", synth_bs=128)
+            A("t3_real", dict(), "t3_real")
+    return o
+
+
+
+def strv_stage3(lrs, mix_lam, seeds=(0, 1, 2)):
+    """Mechanism sweeps: one variable at a time."""
+    o = []
+    def A(sub, method, hp, tag, rho, s, **kw):
+        d = dict(STRV_BASE); d.update(kw)
+        o.append(dict(d, method=method, hp=hp, lr=lrs.get(method, 1e-3), seed=s,
+                      data_seed=EVAL_DATA_SEED, rho=rho,
+                      out=f"/work/zp70/synthetic_optimizer/results/strv_{sub}",
+                      tag=f"__{tag}__rho{rho}"))
+    for s in seeds:
+        # (a) synthetic batch size: does batch-level verification get more
+        #     selective when a minibatch can actually be mostly-good/mostly-bad?
+        for bs in (1, 4, 8, 16, 32, 64):
+            for rho in (0.25, 0.5):
+                A("synthbs", "STRV", dict(lam=0.5), "STRV", rho, s, synth_bs=bs)
+                A("synthbs", "mix", dict(lam=mix_lam), "mix", rho, s, synth_bs=bs)
+                A("synthbs", "oracle_clean_mix", dict(lam=mix_lam), "oracle_clean",
+                  rho, s, synth_bs=bs)
+        # (b) mixing coefficient
+        for lam in (0.1, 0.25, 0.5, 0.75):
+            for rho in (0.25, 0.5):
+                A("lam", "STRV", dict(lam=lam), f"STRV_lam{lam}", rho, s)
+                A("lam", "mix", dict(lam=lam), f"mix_lam{lam}", rho, s)
+        # (c) real-data scarcity
+        for n in (16, 32, 64, 128, 256):
+            for rho in (0.5,):
+                A("scarcity", "real_only", dict(real_bs=64), "real_only", rho, s,
+                  n_real_train=n)
+                A("scarcity", "real_only", dict(real_bs=64), "real_pooled", rho, s,
+                  n_real_train=n, pool_val=True)
+                A("scarcity", "mix", dict(lam=mix_lam), "mix", rho, s, n_real_train=n)
+                A("scarcity", "STRV", dict(lam=0.5), "STRV", rho, s, n_real_train=n)
+                A("scarcity", "oracle_clean_mix", dict(lam=mix_lam), "oracle_clean",
+                  rho, s, n_real_train=n)
+        # (d) optimization-validation size
+        for nv in (16, 32, 64, 128):
+            A("valsize", "STRV", dict(lam=0.5), "STRV", 0.5, s, n_real_val=nv,
+              val_bs=min(128, nv))
+            A("valsize", "real_only", dict(real_bs=64), "real_pooled", 0.5, s,
+              n_real_val=nv, pool_val=True)
+        # (e) FIXED total real budget (192 points) split between training and
+        #     verification -- the honest way to ask whether verification is a
+        #     good use of real data.
+        for ntr, nv in ((64, 128), (96, 96), (128, 64), (160, 32), (192, 0)):
+            if nv > 0:
+                A("budget", "STRV", dict(lam=0.5), f"STRV_{ntr}_{nv}", 0.5, s,
+                  n_real_train=ntr, n_real_val=nv, val_bs=min(128, nv))
+            A("budget", "real_only", dict(real_bs=64), f"real_only_{ntr}", 0.5, s,
+              n_real_train=ntr, n_real_val=max(nv, 1))
+    return o
+
+
+
+# ======================= Phase I: establish the problem ==================== #
+P1_BASE = dict(steps=10_000, n_real_train=64, n_real_val=64,
+               real_bs=64, synth_bs=128, val_bs=64,
+               coverage=8, n_synth=100_000, n_test=100_000, stratified=True,
+               eval_every=250, full_eval_every=1000, diag_every=0,
+               strv_probe_every=0, device="cuda")
+
+P1_NS = (16, 32, 64, 128)          # scarcity ladder for the transfer experiments
+P1_RHOS = (0.0, 0.25, 0.5)
+P1_LAMS = (0.25, 0.5, 0.75)
+
+
+def phase1(seeds=(0, 1, 2), data_seeds=(0,)):
+    """Experiments 1-3: real-data scaling, synthetic benefit, synthetic corruption.
+
+    Deliberately NOT a full Cartesian product: the corruption/lambda grid is run
+    only on the scarcity ladder, and the real-only controls are run only where
+    they are needed as references.
+    """
+    o = []
+    def A(sub, method, hp, tag, s, ds, **kw):
+        d = dict(P1_BASE); d.update(kw)
+        o.append(dict(d, method=method, hp=hp, lr=kw.pop("lr", 1e-3), seed=s,
+                      data_seed=ds,
+                      out=f"/work/zp70/synthetic_optimizer/results/p1_{sub}",
+                      tag=f"__{tag}"))
+    for ds in data_seeds:
+        for s in seeds:
+            # --- Experiment 1: real-data scaling, with compute controls ------ #
+            for n in (16, 32, 64, 128, 256, 100_000):
+                A("scaling", "real_only", dict(real_bs=64), f"real{n}_bs64", s, ds,
+                  n_real_train=n)
+                A("scaling", "real_only", dict(real_bs=256), f"real{n}_bs256", s, ds,
+                  n_real_train=n, real_bs=256)
+                A("scaling", "real_only", dict(real_bs=64), f"real{n}_bs64_30k", s, ds,
+                  n_real_train=n, steps=30_000)
+            # pooled: the full 128-point real budget, as a like-for-like control
+            A("scaling", "real_only", dict(real_bs=64), "real_pooled128", s, ds,
+              n_real_train=64, n_real_val=64, pool_val=True)
+
+            # --- Experiment 3: synthetic-only, clean and corrupted ----------- #
+            for rho in P1_RHOS:
+                A("transfer", "synth_only", dict(), f"synth_only__rho{rho}", s, ds,
+                  rho=rho)
+
+            # --- Experiments 2 and 3: mixing on the scarcity ladder ---------- #
+            for n in P1_NS:
+                for rho in P1_RHOS:
+                    for lam in P1_LAMS:
+                        A("transfer", "mix", dict(lam=lam),
+                          f"mix_lam{lam}__n{n}__rho{rho}", s, ds,
+                          n_real_train=n, rho=rho)
+                        if rho > 0:      # at rho=0 oracle filtering == plain mixing
+                            A("transfer", "oracle_clean_mix", dict(lam=lam),
+                              f"oracle_lam{lam}__n{n}__rho{rho}", s, ds,
+                              n_real_train=n, rho=rho)
+                    A("transfer", "pretrain_ft", dict(),
+                      f"pretrain_ft__n{n}__rho{rho}", s, ds, n_real_train=n, rho=rho)
+                    A("transfer", "real_only", dict(real_bs=64),
+                      f"real_only__n{n}__rho{rho}", s, ds, n_real_train=n, rho=rho)
+    return o
+
+
 def write(path, cl):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "w") as f:
@@ -228,6 +427,22 @@ if __name__ == "__main__":
     elif which == "stage2_eval":
         best = json.load(open(sys.argv[2]))
         write("configs/stage2_eval.jsonl", stage1_eval(best))
+    elif which == "strv_dev":
+        write("configs/strv_dev.jsonl", strv_dev())
+    elif which == "strv_stage1":
+        b = json.load(open(sys.argv[2]))
+        write("configs/strv_stage1.jsonl",
+              strv_stage1(b["lrs"], b["mix_lam"]))
+    elif which == "phase1":
+        write("configs/p1.jsonl", phase1())
+    elif which == "strv_stage2":
+        b = json.load(open(sys.argv[2]))
+        write("configs/strv_stage2.jsonl",
+              strv_stage1(b["lrs"], b["mix_lam"], seeds=[0, 1, 2, 3, 4],
+                          rhos=(0.0, 0.1, 0.25, 0.5, 0.75, 1.0)))
+    elif which == "strv_stage3":
+        b = json.load(open(sys.argv[2]))
+        write("configs/strv_stage3.jsonl", strv_stage3(b["lrs"], b["mix_lam"]))
     elif which == "stage3":
         best = json.load(open(sys.argv[2]))
         write("configs/stage3.jsonl", stage3(best))

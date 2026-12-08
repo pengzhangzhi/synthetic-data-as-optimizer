@@ -53,36 +53,51 @@ def sliced_wasserstein(a: Tensor, b: Tensor, n_proj: int = 256,
 
 
 @torch.no_grad()
-def mode_stats(x: Tensor, centers: Tensor) -> Dict:
-    d = (x[:, None, :] - centers[None]).norm(dim=-1)     # (N,K)
+def mode_stats(x: Tensor, centers: Tensor,
+               halluc: Optional[Tensor] = None) -> Dict:
+    """Assign each generated sample to the nearest centre among the K true modes
+    and (if given) the B hallucinated modes; samples farther than
+    OFF_MANIFOLD_R from every centre are off-manifold.
+
+    True-mode, hallucinated-mode and off-manifold assignments are therefore
+    mutually exclusive and exhaustive by construction (nearest-centre Voronoi
+    + one distance threshold), so the three masses sum to 1.
+    """
+    K = centers.shape[0]
+    all_c = centers if halluc is None else torch.cat([centers, halluc], 0)
+    d = (x[:, None, :] - all_c[None]).norm(dim=-1)       # (N, K+B)
     dmin, am = d.min(dim=1)
     off = dmin > OFF_MANIFOLD_R
     N = x.shape[0]
-    K = centers.shape[0]
-    counts = torch.zeros(K, device=x.device)
+    counts = torch.zeros(all_c.shape[0], device=x.device)
     on = ~off
     if on.any():
         counts.scatter_add_(0, am[on], torch.ones(int(on.sum()), device=x.device))
-    p = counts / N
+    pa = counts / N
+    p, ph = pa[:K], pa[K:]
     off_rate = off.float().mean().item()
+    halluc_mass = ph.sum().item()
     unif = 1.0 / K
-    # 9-bin TV: 8 modes + off-manifold bin (true off-manifold mass ~3e-4)
-    tv = 0.5 * ((p - unif).abs().sum().item() + abs(off_rate - 0.0))
+    # TV against the truth on the partition {8 true modes, hallucinated, off}:
+    # the truth puts 1/8 on each true mode and 0 on the other two bins.
+    tv = 0.5 * ((p - unif).abs().sum().item() + halluc_mass + off_rate)
     recovered = int((p >= MODE_RECOVERED_FRAC * unif).sum().item())
     return dict(mode_probs=p.tolist(), off_rate=off_rate, mode_tv=tv,
-                modes_recovered=recovered)
+                modes_recovered=recovered, halluc_mass=halluc_mass,
+                halluc_probs=ph.tolist())
 
 
 class Evaluator:
     """Fixed evaluation batteries, identical across methods and checkpoints."""
 
     def __init__(self, fm: FlatModel, real: GMM, synth: GMM, test: Tensor,
-                 missing_modes: Tensor, seed: int = 12345, n_excess: int = 50_000,
+                 missing_modes: Tensor, halluc: Optional[Tensor] = None, seed: int = 12345, n_excess: int = 50_000,
                  n_gen: int = 20_000, n_test_fm: int = 50_000, heun_steps: int = 50,
                  device="cpu"):
         self.fm, self.real, self.synth = fm, real, synth
         self.test = test
         self.missing = missing_modes
+        self.halluc = halluc
         self.heun_steps = heun_steps
         self.device = device
         g = torch.Generator(device=device).manual_seed(seed)
@@ -125,7 +140,7 @@ class Evaluator:
                         self.swd_gen, device=self.device, x0=self.gen_x0)
         out["swd"] = sliced_wasserstein(x, self.swd_ref,
                                         gen=torch.Generator(device=self.device).manual_seed(7))
-        ms = mode_stats(x, self.real.centers)
+        ms = mode_stats(x, self.real.centers, self.halluc)
         out.update(ms)
         p = torch.tensor(ms["mode_probs"], device=self.device)
         out["missing_mode_mass"] = p[self.missing].sum().item() if len(self.missing) else 0.0

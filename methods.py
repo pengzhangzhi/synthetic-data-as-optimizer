@@ -50,8 +50,11 @@ class Ctx:
     """Shared training context."""
 
     def __init__(self, fm: FlatModel, real: BatchSampler, synth: BatchSampler,
-                 val: BatchSampler, device="cpu"):
+                 val: BatchSampler, device="cpu", synth_clean: Optional[BatchSampler] = None):
         self.fm, self.real, self.synth, self.val = fm, real, synth, val
+        # diagnostic-only sampler over synthetic points known to be uncorrupted;
+        # used ONLY by the oracle_clean_mix reference baseline.
+        self.synth_clean = synth_clean
         self.c = Counters()
         self.device = device
 
@@ -90,6 +93,10 @@ class Method:
 
     def step(self, it: int) -> Dict[str, float]:
         raise NotImplementedError
+
+    def extras(self) -> Dict:
+        """Per-run aggregates persisted alongside the history (default: none)."""
+        return {}
 
     # convenience
     def _adam(self, g: Tensor, g2: Optional[Tensor] = None, lr=None) -> Tensor:
@@ -639,6 +646,142 @@ class C3ModeAware(C1Select):
         return out
 
 
+
+# --------------------------------------------------------------------------- #
+class STRV(Method):
+    """Synthetic Trial, Real Verification.
+
+    Two candidates are built from the SAME parameters and the SAME Adam state:
+
+        theta_r' = AdamStep(theta, s, g_r)                     (real-only)
+        theta_s' = AdamStep(theta, s, (1-lam) g_r + lam g_s)   (synthetic-assisted)
+
+    Both are scored on ONE real optimization-validation batch (identical
+    examples, flow-matching noise and timesteps).  The synthetic-assisted
+    candidate is committed iff it wins:
+
+        U = L_C(theta_r') - L_C(theta_s') > 0
+
+    There is deliberately NO "no update" candidate: in the earlier C1
+    experiments that option won 53-100% of steps and stalled learning.
+    Rejected candidates never touch the persistent optimiser state.
+
+    hp:
+      lam        mixing weight for the synthetic gradient (0.5)
+      src        'synth' (STRV) or 'real' (Control 2: real-real STRV)
+      match_norm scale the synthetic-assisted displacement to the real-only
+                 displacement norm, to separate "better direction" from
+                 "implicit learning-rate search"
+      clean      draw the trial batch from the uncorrupted synthetic subset
+                 (oracle reference, not deployable)
+    """
+    name = "STRV"
+
+    def __init__(self, ctx, theta0, lr=1e-3, lam=0.5, src="synth", match_norm=False,
+                 clean=False, real_bs=None, synth_bs=None, val_bs=None, **hp):
+        super().__init__(ctx, theta0, lr, lam=lam, src=src, match_norm=match_norm,
+                         clean=clean, real_bs=real_bs, synth_bs=synth_bs,
+                         val_bs=val_bs, **hp)
+        self.lam, self.src = lam, src
+        self.match_norm, self.clean = match_norm, clean
+        self.real_bs, self.synth_bs, self.val_bs = real_bs, synth_bs, val_bs
+        self.counts = {"accept": 0, "reject": 0}
+        self.probe = None          # set by the driver at diagnostic steps only
+        # exact acceptance statistics over EVERY step (not just eval steps)
+        self.win = 250
+        self.acc_trace: List[float] = []
+        self._win_n = self._win_a = 0
+        self.NB = 11               # bins of synthetic-minibatch corruption fraction
+        self.bad_bins = [[0, 0] for _ in range(self.NB)]   # [accepted, total]
+        self.u_hist: List[float] = []
+
+    def _trial_batch(self):
+        """Returns (batch, source_tag, bad_fraction).  bad_fraction is a
+        DIAGNOSTIC read of the corruption labels; it never affects the update."""
+        if self.src == "real":
+            return self.ctx.real(self.synth_bs), "real", 0.0
+        sampler = self.ctx.synth_clean if self.clean else self.ctx.synth
+        b = sampler(self.synth_bs)
+        frac = float(b.mode.float().mean()) if b.mode is not None else float("nan")
+        return b, "synth", frac
+
+    def step(self, it):
+        br = self.ctx.real(self.real_bs)
+        loss, gr = self.ctx.lg(self.theta, br, "real")
+        bt, src, frac_bad = self._trial_batch()
+        gs = self.ctx.g(self.theta, bt, src)
+        gm = (1 - self.lam) * gr + self.lam * gs
+
+        dr, sr = self.opt.propose(gr)
+        ds, ss = self.opt.propose(gm)
+        if self.match_norm:
+            ds = ds * (dr.norm() / (ds.norm() + 1e-12))
+
+        # ONE validation batch, scored for both candidates: identical examples,
+        # identical x0 noise, identical timesteps.
+        bv = self.ctx.val(self.val_bs)
+        Lr = self.ctx.l(self.theta + dr, bv, "val")
+        Ls = self.ctx.l(self.theta + ds, bv, "val")
+        U = (Lr - Ls).item()
+        accept = U > 0
+
+        if self.probe is not None:
+            self.probe(self.theta, dr, ds, U, accept, frac_bad)
+
+        self._win_n += 1
+        self._win_a += int(accept)
+        if self._win_n == self.win:
+            self.acc_trace.append(self._win_a / self._win_n)
+            self._win_n = self._win_a = 0
+        if frac_bad == frac_bad:            # not NaN
+            b = min(self.NB - 1, int(round(frac_bad * (self.NB - 1))))
+            self.bad_bins[b][0] += int(accept)
+            self.bad_bins[b][1] += 1
+        self.u_hist.append(U)
+
+        if accept:
+            self.counts["accept"] += 1
+            self.opt.commit(ss)
+            self.theta = self.theta + ds
+            d = ds
+        else:
+            self.counts["reject"] += 1
+            self.opt.commit(sr)
+            self.theta = self.theta + dr
+            d = dr
+        return dict(train_loss=loss.item(), gnorm=gr.norm().item(), dnorm=d.norm().item(),
+                    U_val=U, accept=float(accept), frac_bad=frac_bad,
+                    dnorm_r=dr.norm().item(), dnorm_s=ds.norm().item())
+
+    def extras(self) -> Dict:
+        u = torch.tensor(self.u_hist) if self.u_hist else torch.zeros(1)
+        return dict(acc_trace=self.acc_trace, acc_window=self.win,
+                    bad_bins=self.bad_bins,
+                    U_mean=float(u.mean()), U_std=float(u.std()),
+                    U_pos_frac=float((u > 0).float().mean()))
+
+
+class OracleCleanMix(Method):
+    """Direct mixing restricted to synthetic samples known to be uncorrupted.
+
+    Diagnostic reference for "what perfect sample-level corruption detection
+    would buy", not a deployable method.
+    """
+    name = "oracle_clean_mix"
+
+    def __init__(self, ctx, theta0, lr=1e-3, lam=0.5, real_bs=None, synth_bs=None, **hp):
+        super().__init__(ctx, theta0, lr, lam=lam, real_bs=real_bs,
+                         synth_bs=synth_bs, **hp)
+        self.lam, self.real_bs, self.synth_bs = lam, real_bs, synth_bs
+
+    def step(self, it):
+        br = self.ctx.real(self.real_bs)
+        loss, gr = self.ctx.lg(self.theta, br, "real")
+        gs = self.ctx.g(self.theta, self.ctx.synth_clean(self.synth_bs), "synth")
+        d = self._adam((1 - self.lam) * gr + self.lam * gs)
+        return dict(train_loss=loss.item(), gnorm=gr.norm().item(), dnorm=d.norm().item())
+
+
 REGISTRY: Dict[str, type] = {
     "real_only": RealOnly,
     "synth_only": SynthOnly,
@@ -656,4 +799,6 @@ REGISTRY: Dict[str, type] = {
     "C1": C1Select,
     "C2": C2AdaptiveTrust,
     "C3": C3ModeAware,
+    "STRV": STRV,
+    "oracle_clean_mix": OracleCleanMix,
 }

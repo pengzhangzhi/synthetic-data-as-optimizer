@@ -97,6 +97,49 @@ def synthetic_gmm(
     return GMM(c, stds, w, idx)
 
 
+def halluc_centers(n_modes: int = 8, radius: float = 4.0,
+                   gaps: Sequence[int] = (4, 5, 6)) -> Tensor:
+    """Hallucinated mode centres: *between* adjacent true modes, same radius.
+
+    Gap k sits at angle (k + 0.5) * 2pi/n_modes, i.e. exactly halfway between
+    true modes k and k+1.  At n_modes=8, radius=4 this is 1.561 away from each
+    neighbouring true centre = 5.2 sigma at sigma=0.3, so the generated mass of
+    a hallucinated mode is measurable without meaningful leakage, while the
+    samples still look like plausible members of the ring.
+
+    The three default gaps (4,5,6) are adjacent, so the hallucinated modes form
+    a contiguous plausible-looking arc rather than scattered outliers.
+    """
+    ang = (torch.tensor(list(gaps), dtype=torch.float64) + 0.5) * (2.0 * math.pi / n_modes)
+    return torch.stack([radius * torch.cos(ang), radius * torch.sin(ang)], -1).float()
+
+
+def corrupt_synth_gmm(n_modes: int = 8, radius: float = 4.0, std: float = 0.3,
+                      coverage: int = 8, rho: float = 0.0,
+                      gaps: Sequence[int] = (4, 5, 6), **kw) -> GMM:
+    """q_rho = (1-rho) q_good + rho q_bad.
+
+    q_good: `coverage` of the true modes.  q_bad: hallucinated modes between
+    true modes.  Hallucinated components get mode_ids -1, -2, ... so they are
+    never confused with a true mode index.
+    """
+    good = synthetic_gmm(n_modes=n_modes, radius=radius, std=std,
+                         coverage=coverage, **kw)
+    hc = halluc_centers(n_modes, radius, gaps)
+    nb = hc.shape[0]
+    if rho <= 0.0:
+        return good
+    gw = good.weights * (1.0 - rho)
+    bw = torch.full((nb,), rho / nb)
+    if rho >= 1.0:   # pure hallucination
+        return GMM(hc, torch.full((nb,), std), bw,
+                   -torch.arange(1, nb + 1))
+    return GMM(torch.cat([good.centers, hc], 0),
+               torch.cat([good.stds, torch.full((nb,), std)], 0),
+               torch.cat([gw, bw], 0),
+               torch.cat([good.mode_ids, -torch.arange(1, nb + 1)], 0))
+
+
 @dataclass
 class DataBundle:
     real_gmm: GMM
@@ -110,6 +153,8 @@ class DataBundle:
     test_mode: Tensor
     covered_modes: Tensor
     missing_modes: Tensor
+    synth_train_bad: Optional[Tensor] = None   # bool: sample came from a hallucinated mode
+    halluc: Optional[Tensor] = None            # (B,2) hallucinated centres
     meta: dict = field(default_factory=dict)
 
     def to(self, device) -> "DataBundle":
@@ -132,21 +177,31 @@ def build_data(
     n_test: int = 100_000,
     stratified: bool = True,
     device: str = "cpu",
+    rho: float = 0.0,
+    gaps: Sequence[int] = (4, 5, 6),
+    coverage: int = 8,
     **synth_kwargs,
 ) -> DataBundle:
     g = torch.Generator(device="cpu").manual_seed(data_seed)
     rg = real_gmm()
-    sg = synthetic_gmm(**synth_kwargs)
+    # single constructor for every rho, so coverage/gaps mean the same thing at
+    # rho=0 as at rho>0 (rho=0 returns exactly the good component).
+    sg = corrupt_synth_gmm(rho=rho, gaps=gaps, coverage=coverage, **synth_kwargs)
 
     xr, mr = rg.sample(n_real_train, g, stratified=stratified)
     xv, mv = rg.sample(n_real_val, g, stratified=stratified)
-    xs, _ = sg.sample(n_synth, g, stratified=False)
+    xs, cs = sg.sample(n_synth, g, stratified=False)
     xt, mt = rg.sample(n_test, g, stratified=False)
 
-    covered = sg.mode_ids.clone()
+    # a synthetic sample is "bad" iff its component is a hallucinated one
+    bad = sg.mode_ids[cs] < 0
+
+    covered = sg.mode_ids[sg.mode_ids >= 0].clone()
     missing = torch.tensor([i for i in range(rg.K) if i not in set(covered.tolist())])
     b = DataBundle(rg, sg, xr, mr, xv, mv, xs, xt, mt, covered, missing,
+                   synth_train_bad=bad, halluc=halluc_centers(rg.K, 4.0, gaps),
                    meta=dict(data_seed=data_seed, stratified=stratified,
                              n_real_train=n_real_train, n_real_val=n_real_val,
-                             n_synth=n_synth, n_test=n_test, **synth_kwargs))
+                             n_synth=n_synth, n_test=n_test, rho=rho,
+                             gaps=list(gaps), coverage=coverage, **synth_kwargs))
     return b.to(device)
