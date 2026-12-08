@@ -1,7 +1,9 @@
 results/
+!results/figs/
+!results/figs/*.png
+!results/*.txt
 logs/
 scratch/
-figures/
 configs/*.jsonl
 __pycache__/
 *.pyc
