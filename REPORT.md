@@ -362,6 +362,35 @@ outright. `analyze.load()` now refuses to read any `real_only` result whose
 `real_grad` counter disagrees with `steps × real_bs`, so that failure cannot
 recur silently.
 
+### 6b. Baseline 6 in full, after the fix
+
+The corrected development grid (`results/baseline6_frontier.txt`, dev seeds
+100/101, best learning rate shown per row) lets the two ways of spending extra
+real-data compute be compared at equal FLOPs — more optimization steps at batch
+128, versus more independent flow-matching noise draws per step:
+
+| Tflops | more steps (bs 128) | larger batch (10 000 steps) | winner |
+|---|---|---|---|
+| 0.260 | 10 000 steps — 0.1431 | bs 128 — 0.1431 | (same run) |
+| 0.519 | 20 000 steps — 0.1184 | bs 256 — **0.1136** | batch |
+| 0.779 | 30 000 steps — **0.0983** | bs 384 — 0.1160 | steps |
+| 1.038 | 40 000 steps — **0.0969** | bs 512 — 0.1119 | steps |
+| 2.076 | — | bs 1024 — **0.0910** | batch |
+| 3.114 | 30 000 steps, bs 512 — **0.0861** | — | — |
+| 4.153 | — | bs 2048 — **0.0827** | — |
+
+Neither axis dominates and excess risk is not a pure function of the total real
+gradient-evaluation count: at 3.84e6 evaluations, 30 000 steps at batch 128
+gives 0.0983 while 10 000 steps at batch 384 gives 0.1160. Below ~1 Tflop extra
+steps are worth more (the run is still optimization-limited), above it extra
+noise draws are (it becomes gradient-quality-limited). The best configuration in
+the entire study is at the end of this frontier: 10 000 steps at batch 2048,
+excess risk **0.0827**, using 256 real points and no synthetic data.
+
+The relevant point for the hypothesis is that this frontier is built from one
+knob on the simplest baseline, it was available to every method, and no method
+that touches synthetic data reaches any point on it.
+
 ### Does synthetic data cause missing-mode degradation?
 
 It depends entirely on *how* the synthetic data enters, and the split is clean.

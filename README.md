@@ -62,4 +62,36 @@ $PY plots.py results/stage1 figures
   probability mass; off-manifold samples are excluded from mode assignment and
   reported separately.
 
-See `REPORT.md` for results.
+* **Stale results are refused, not averaged.** `analyze.load()` raises if a
+  `real_only` run's `real_grad` counter disagrees with `steps x real_bs`.  Three
+  separate bugs in this study (a batch sampler that collapsed to the full
+  dataset, an inner learning rate that made B3 a no-op, a curvature step size
+  1000x too large) made a *baseline or control* artificially weak, i.e. biased
+  the study toward the proposed methods.  Conservation checks on counters catch
+  that class of error; inspecting results does not.
+
+## Results
+
+`REPORT.md` is the writeup.  Headline: the decoupling hypothesis is **true as a
+statement about channels** (synthetic curvature transfers at cosine 0.85 while
+synthetic gradients collapse to 0.23 with bias 2.7x the signal; exactly
+bias-invariant in the sandbox, identity residual 3.6e-15) but **not a usable
+optimization lever** - a second real minibatch estimates the same curvature at
+cosine 0.96 for the same cost, so the excess-risk/FLOPs Pareto frontier is
+entirely real-only configurations.  The best result anywhere is plain real-only
+with larger batches (0.0892 vs 0.1647).  Target-based use (mixing, synth-only)
+is the only thing that degrades missing modes; all seven optimizer-style methods
+leave them intact.  Biased synthetic data does help at `n_real = 64`, where
+estimator variance exceeds synthetic bias.
+
+| artifact | contents |
+|---|---|
+| `REPORT.md` | full writeup, sections 1-11 |
+| `results/stage1/` | main table, 29 configs x 5 eval seeds |
+| `results/stage2_dev/` | mechanism runs (306) |
+| `results/stage3_*/` | robustness sweeps (756 runs, 9 factors) |
+| `results/pareto.txt` | excess risk vs FLOPs frontier |
+| `results/stage2_mechanism.txt` | gradient/curvature transfer vs training step |
+| `results/stage3_tables.txt` | per-factor robustness tables |
+| `results/sandbox_summary.txt` | exactly-solvable sandbox |
+| `results/figs/` | figures 1-16 |
