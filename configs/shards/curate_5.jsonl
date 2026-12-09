@@ -1,0 +1,5 @@
+{"rho": 0.5, "K": 10, "ngroups": 32, "lam": 0.5, "n_real_train": 64, "data_seed": 0, "seed": 0, "total_steps": 10000, "outer_lr": 0.05}
+{"rho": 0.25, "K": 10, "ngroups": 32, "lam": 0.5, "n_real_train": 64, "data_seed": 0, "seed": 1, "total_steps": 10000, "outer_lr": 0.05}
+{"rho": 0.0, "K": 10, "ngroups": 32, "lam": 0.5, "n_real_train": 64, "data_seed": 0, "seed": 2, "total_steps": 10000, "outer_lr": 0.05}
+{"rho": 1.0, "K": 10, "ngroups": 32, "lam": 0.5, "n_real_train": 64, "data_seed": 0, "seed": 2, "total_steps": 10000, "outer_lr": 0.05}
+{"rho": 0.5, "K": 10, "ngroups": 64, "lam": 0.5, "n_real_train": 64, "data_seed": 0, "seed": 2, "total_steps": 10000, "outer_lr": 0.05}

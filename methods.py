@@ -905,6 +905,163 @@ class GradFilter(Method):
         return dict(frac_kept_mean=float(k.mean()), frac_kept_final=float(k[-100:].mean()))
 
 
+
+class T3Mix(Method):
+    """Synthetic-first (or real-first) T3 WITHOUT any verification.
+
+        phi   = theta - alpha * unit * ghat_s      (perturbation NORMALIZED,
+        g~_r  = grad L_r(phi)                       matching this codebase's
+        g_T3  = (1-lam) g~_r + lam g_s              convention; see report)
+
+    The committed update is g_T3 -- no candidate is proposed, scored or
+    rejected. alpha=0 reduces EXACTLY to direct mixing, which is the control
+    that makes the factorial interpretable.
+
+    `probe_bias=True` records, at diagnostic steps only, the T3 correction
+    c = g_T3 - g_mix against the measured synthetic bias.  Diagnostics never
+    influence the update.
+    """
+    name = "t3_mix"
+
+    def __init__(self, ctx, theta0, lr=1e-3, lam=0.5, alpha=3.0, t3="synth_first",
+                 real_bs=None, synth_bs=None, raw=False, **hp):
+        super().__init__(ctx, theta0, lr, lam=lam, alpha=alpha, t3=t3,
+                         real_bs=real_bs, synth_bs=synth_bs, raw=raw, **hp)
+        self.lam, self.alpha, self.t3, self.raw = lam, alpha, t3, raw
+        self.real_bs, self.synth_bs = real_bs, synth_bs
+        self.dnorms, self.cnorms = [], []
+
+    def _delta(self, g):
+        """Actual parameter displacement of the trial step."""
+        if self.raw:                      # unnormalized: delta = alpha * g
+            return self.alpha * g
+        return self.alpha * self.unit * _nrm(g)
+
+    def step(self, it):
+        br = self.ctx.real(self.real_bs)
+        loss, gr = self.ctx.lg(self.theta, br, "real")
+        bs = self.ctx.synth(self.synth_bs)
+        gs = self.ctx.g(self.theta, bs, "synth")
+
+        if self.alpha == 0.0:
+            g = (1 - self.lam) * gr + self.lam * gs          # == direct mixing
+            cn = 0.0
+        elif self.t3 == "synth_first":
+            d = self._delta(gs)
+            grt = self.ctx.g(self.theta - d, br, "real")
+            g = (1 - self.lam) * grt + self.lam * gs
+            cn = float(((1 - self.lam) * (grt - gr)).norm())
+            self.dnorms.append(float(d.norm()))
+        else:                                                 # real_first
+            d = self._delta(gr)
+            gst = self.ctx.g(self.theta - d, bs, "synth")
+            g = (1 - self.lam) * gr + self.lam * gst
+            cn = float((self.lam * (gst - gs)).norm())
+            self.dnorms.append(float(d.norm()))
+        self.cnorms.append(cn)
+        dd = self._adam(g)
+        fb = float(bs.mode.float().mean()) if bs.mode is not None else float("nan")
+        return dict(train_loss=loss.item(), gnorm=g.norm().item(),
+                    dnorm=dd.norm().item(), corr_norm=cn, frac_bad=fb)
+
+    def extras(self):
+        d = torch.tensor(self.dnorms) if self.dnorms else torch.zeros(1)
+        c = torch.tensor(self.cnorms) if self.cnorms else torch.zeros(1)
+        return dict(trial_disp_mean=float(d.mean()), trial_disp_final=float(d[-500:].mean()),
+                    corr_norm_mean=float(c.mean()), corr_norm_final=float(c[-500:].mean()))
+
+
+class DensityMix(Method):
+    """Statistical density / distance filtering of the synthetic pool.
+
+    The spec's simple-filtering baseline: score every synthetic sample by how
+    close it is to the limited real sample (kNN distance, Gaussian KDE, or a
+    fitted isotropic GMM), keep / down-weight the low-score tail, then do plain
+    direct mixing against the surviving pool.  Same lambda convention as
+    DirectMix: g = (1-lam) g_r + lam g_filtered.
+
+    Scoring and selection see ONLY real_train (+ real_val when use_val), never
+    the corruption labels or the true mode centres.  Labels are read once, in
+    extras(), to report detection AUROC and the effective corruption rate of
+    the kept set -- measurement, not training.
+
+    min_keep_frac implements a rho-agnostic abstention: if a conformally
+    calibrated filter rejects all but a tiny sliver of the synthetic pool, the
+    pool itself is untrustworthy, so the synthetic term is dropped entirely
+    (the method then equals real_only).  No label is needed to see this.
+    """
+    name = "density_mix"
+
+    def __init__(self, ctx, theta0, lr=1e-3, lam=0.5, score="knn", k=5, h=0.5,
+                 gmm_k=8, rule="conformal", tau=0.05, soft=False, temp=0.5,
+                 use_val=True, min_keep_frac=0.0, real_bs=None, synth_bs=None, **hp):
+        super().__init__(ctx, theta0, lr, lam=lam, score=score, k=k, h=h, gmm_k=gmm_k,
+                         rule=rule, tau=tau, soft=soft, temp=temp, use_val=use_val,
+                         min_keep_frac=min_keep_frac, real_bs=real_bs,
+                         synth_bs=synth_bs, **hp)
+        from density_filter import (DensityScorer, WeightedBatchSampler, auroc,
+                                    kept_stats, select_weights)
+        self.lam, self.real_bs, self.synth_bs = lam, real_bs, synth_bs
+        seed = ctx.synth.gen.initial_seed() + 600
+
+        real = ctx.real.data
+        val = ctx.val.data if use_val else None
+        syn = ctx.synth.data
+        with torch.no_grad():
+            sc = DensityScorer(real, score=score, k=k, h=h, gmm_k=gmm_k, seed=seed)
+            s = sc(syn)
+            calib = sc.calib(val) if rule == "conformal" else None
+            w, thr = select_weights(s, rule=rule, tau=tau, calib=calib,
+                                    soft=soft, temp=temp)
+
+        self.info = dict(score=score, k=k, rule=rule, tau=tau, soft=bool(soft),
+                         temp=temp, use_val=bool(use_val), thr=float(thr),
+                         h_used=float(sc.h) if score == "kde" else float("nan"),
+                         n_calib=0 if calib is None else int(calib.numel()))
+        bad = ctx.synth.mode
+        if bad is not None:
+            self.info["auroc"] = auroc(s, bad)
+            self.info.update(kept_stats(w, bad))
+        frac_kept = float((w > 0).float().mean())
+        self.info["frac_kept_hard"] = frac_kept
+
+        # abstention + empty-set guard
+        self.lam_eff = self.lam
+        self.abstain = bool(float(w.sum()) <= 0 or frac_kept < min_keep_frac)
+        if self.abstain:
+            self.lam_eff = 0.0
+            self.fsynth = None
+        else:
+            self.fsynth = WeightedBatchSampler(syn, w, ctx.synth.bs, seed,
+                                               mode=bad, device=ctx.device)
+        self.info["abstain"] = self.abstain
+        self.info["lam_eff"] = self.lam_eff
+        self.fbad: List[float] = []
+
+    def step(self, it):
+        br = self.ctx.real(self.real_bs)
+        loss, gr = self.ctx.lg(self.theta, br, "real")
+        if self.lam_eff <= 0.0:
+            g = gr
+            fb = float("nan")
+        else:
+            bs = self.fsynth(self.synth_bs)
+            gs = self.ctx.g(self.theta, bs, "synth")
+            g = (1 - self.lam_eff) * gr + self.lam_eff * gs
+            fb = float(bs.mode.float().mean()) if bs.mode is not None else float("nan")
+            self.fbad.append(fb)
+        d = self._adam(g)
+        return dict(train_loss=loss.item(), gnorm=g.norm().item(),
+                    dnorm=d.norm().item(), frac_bad=fb)
+
+    def extras(self):
+        out = dict(self.info)
+        if self.fbad:
+            t = torch.tensor(self.fbad)
+            out["batch_frac_bad_mean"] = float(t.mean())
+        return out
+
+
 REGISTRY: Dict[str, type] = {
     "real_only": RealOnly,
     "synth_only": SynthOnly,
@@ -925,4 +1082,6 @@ REGISTRY: Dict[str, type] = {
     "STRV": STRV,
     "oracle_clean_mix": OracleCleanMix,
     "grad_filter": GradFilter,
+    "t3_mix": T3Mix,
+    "density_mix": DensityMix,
 }
