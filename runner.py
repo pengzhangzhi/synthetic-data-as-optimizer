@@ -21,7 +21,11 @@ def _work(cfgd):
     try:
         t0 = time.time()
         cfg = Config(**cfgd)
-        out = os.path.join(cfg.out, f"{cfg.method}{cfg.tag}_s{cfg.seed}.json")
+        # n_real_train and data_seed MUST be in the path: without them a
+        # size-scaling or independent-draw run silently collides with the main
+        # grid and skip-if-exists drops it entirely.
+        out = os.path.join(cfg.out, f"{cfg.method}{cfg.tag}"
+                           f"_n{cfg.n_real_train}_d{cfg.data_seed}_s{cfg.seed}.json")
         if os.path.exists(out) and os.environ.get("SKIP_DONE", "1") == "1":
             return (cfg.method + cfg.tag, cfg.seed, "skipped", 0.0)
         r = run(cfg, verbose=False)

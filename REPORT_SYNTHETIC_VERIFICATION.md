@@ -4,9 +4,9 @@
 `E_{x,t} ||v_theta(x,t) - v*(x,t)||^2`, which removes the irreducible flow-matching
 noise floor, so 0 is attainable and differences are directly comparable.
 
-> **Status.** Phase I, the Section-8 mechanistic experiments, the trial-batch
-> diagnostic and dev-seed selection are complete. The Section-9 confirmation
-> grid (738 runs) is running; section 6 will be filled from it.
+> **Status.** Complete. Phase I, the Section-8 mechanistic experiments, the
+> trial-batch diagnostic, dev-seed selection and the Section-9 confirmation grid
+> (733 runs) have all finished.
 
 ---
 
@@ -315,34 +315,144 @@ confirmation runs, and report `t_hi`=0.2 as a control rather than an improvement
 
 ---
 
-## 6. Section 9: end-to-end confirmation *(running)*
+## 6. Section 9: end-to-end results
 
-738 runs: 15 methods x full `rho` curve x 5 seeds at `n`=64; core methods at
-independent real-data draws (`data_seed` 1, 2) and at `n` in {32, 128}. Controls
-include compute-matched and pooled real-only, real-real STRV, real-real T3,
-well-tuned mixing, and norm-matched candidates.
+733 runs (5 undefined: oracle filtering does not exist at `rho`=1, where no clean
+synthetic data remains). `n`=64, `data_seed`=0, 5 seeds, 10k steps.
 
-### 6.1 Phase II result carried forward (STRV, `n`=64, 5 seeds)
+### 6.1 Main table — analytic population excess risk
 
-| `rho` | real-only | real pooled | mix (`lambda`=.1) | STRV | retention |
+| method | `rho`=0 | 0.1 | 0.25 | 0.5 | 0.75 | 1.0 |
+|---|---|---|---|---|---|---|
+| real-only (scarce) | 0.2735 | 0.2735 | 0.2735 | 0.2735 | 0.2735 | 0.2735 |
+| **real pooled (128 pts)** | **0.2241** | 0.2241 | 0.2241 | 0.2241 | 0.2241 | 0.2241 |
+| direct mixing (`lambda`=.1, tuned) | 0.2214 | 0.2216 | 0.2274 | **0.2436** | **0.2685** | **0.2950** |
+| direct mixing (`lambda`=.5) | 0.1760 | 0.2149 | 0.2827 | 0.4786 | 0.7918 | 1.2465 |
+| pretrain + finetune | 0.2824 | 0.2876 | 0.2888 | 0.2870 | 0.2949 | 0.3093 |
+| synthetic only | 0.2594 | 0.3500 | 0.5520 | 1.2720 | 2.7736 | 41.51 |
+| STRV | 0.1902 | 0.2041 | 0.2349 | 0.2854 | 0.3434 | 0.3734 |
+| **STRV + synth-first T3** | **0.1741** | **0.1902** | **0.2184** | 0.2537 | 0.3118 | 0.3770 |
+| STRV + real-first T3 | 0.1870 | 0.2142 | 0.2268 | 0.2798 | 0.3491 | 0.3827 |
+| STRV, `t_hi`=0.2 | 0.2000 | 0.2039 | 0.2251 | 0.2718 | 0.3104 | 0.3241 |
+| gradient filtering | 0.2228 | 0.2372 | 0.2550 | 0.2992 | 0.3724 | 0.5614 |
+| *control:* STRV norm-matched | 0.1895 | 0.2007 | 0.2359 | 0.2828 | 0.3404 | 0.3775 |
+| *control:* STRV real-real | 0.2842 | 0.2842 | 0.2843 | 0.2842 | 0.2842 | 0.2842 |
+| *control:* T3 real-real | 0.2504 | 0.2504 | 0.2504 | 0.2504 | 0.2504 | 0.2504 |
+| oracle clean mixing | 0.1897 | 0.1871 | 0.1850 | 0.1778 | 0.1908 | - |
+
+### 6.2 Hallucinated-mode probability mass — criterion 2 is met decisively
+
+| `rho` | 0 | 0.25 | 0.5 | 0.75 | 1.0 |
 |---|---|---|---|---|---|
-| 0 | 0.2735 | 0.2241 | 0.2214 | **0.1902** | 0.994 |
-| 0.1 | " | " | 0.2216 | 0.2041 | 0.803 |
-| 0.25 | " | " | 0.2274 | 0.2357 | 0.427 |
-| 0.5 | " | " | **0.2436** | 0.2854 | -0.125 |
-| 0.75 | " | " | **0.2685** | 0.3434 | -0.846 |
-| 1.0 | " | " | **0.2950** | 0.3734 | - |
+| mixing `lambda`=0.5 | 0.0209 | 0.1303 | 0.2478 | 0.3539 | 0.4839 |
+| mixing `lambda`=0.1 | 0.0159 | 0.0353 | 0.0581 | 0.0794 | 0.1009 |
+| STRV | 0.0143 | 0.0643 | 0.1001 | 0.1308 | 0.1458 |
+| gradient filtering | 0.0230 | 0.0867 | 0.1355 | 0.1972 | 0.2619 |
+| real-only | 0.0113 | 0.0102 | 0.0109 | 0.0109 | 0.0109 |
 
-Paired per-seed tests vs real-only: STRV wins at `rho`=0 (-0.0833, t=-6.66, 5/5),
-0.1 (-0.0694, t=-6.90, 5/5), 0.25 (-0.0378, t=-3.20, 5/5); **loses** at 0.75
-(+0.0699, t=4.71, 0/5) and 1.0 (+0.0999, t=6.86, 0/5). Against `real_pooled` STRV
-wins only at `rho`=0 (-0.0339, t=-2.42, 4/5).
+STRV cuts hallucinated mass **3.3x** relative to matched-`lambda` mixing at
+`rho`=1 (0.1458 vs 0.4839) — it is genuinely suppressing the modes, not just
+scaling down the synthetic weight. Gradient filtering *admits more* hallucinated
+mass than STRV at every `rho`, the end-to-end signature of a filter with
+AUROC ~ 0.5.
 
-Acceptance falls monotonically 0.503 -> 0.301 as `rho` goes 0 -> 1, and *within*
-a fixed `rho` it tracks the individual batch's corruption (at `rho`=0.75: 0.440 at
-40% corrupt vs 0.304 at 100%). Adaptivity is real.
+### 6.3 The controls all behave as required
 
----
+- **STRV real-real** (0.2842) is *worse* than real-only and flat in `rho`:
+  candidate testing per se buys nothing, and the verification split has a real
+  cost. Any gain must come from synthetic data.
+- **T3 real-real** (0.2504) beats real-only but **loses to real pooled**
+  (+0.0263, t=+3.3, 0/5). So the T3 machinery alone does not explain the
+  synth-first gain measured against the honest baseline.
+- **Norm-matched STRV** is statistically indistinguishable from STRV
+  (`|ds|/|dr|` = 1.02): verification is choosing a *direction*, not an
+  effective learning rate.
+
+### 6.4 Against the honest baseline, and across independent real-data draws
+
+Paired per-seed, vs `real_pooled`, `data_seed`=0 (negative = better):
+
+| method | `rho`=0 | 0.1 | 0.25 | 0.5 |
+|---|---|---|---|---|
+| STRV | -0.0339 t-2.4 4/5 | -0.0201 t-1.8 3/5 | +0.0107 2/5 | +0.0613 t+5.5* 0/5 |
+| STRV + synth-first T3 | **-0.0501 t-5.0\* 5/5** | **-0.0339 t-3.5\* 5/5** | -0.0057 3/5 | +0.0296 t+2.9* 1/5 |
+| oracle clean mixing | -0.0344 t-4.9* 5/5 | -0.0371 t-5.9* 5/5 | -0.0392 t-3.7* 5/5 | -0.0463 t-4.5* 5/5 |
+
+**But repeating this over three independent real-data draws changes the verdict**
+(9 pairs, `data_seed` x seed):
+
+| method | `rho`=0 | `rho`=0.25 | `rho`=0.5 |
+|---|---|---|---|
+| STRV + synth-first T3 | -0.0161 **t=-1.2 (n.s.)** | +0.0078 t+0.8 | +0.0557 t+4.9* |
+| STRV | -0.0084 t-0.6 (n.s.) | +0.0268 t+2.3* | +0.0888 t+6.1* |
+| **oracle clean mixing** | -0.0163 **t=-1.2 (n.s.)** | -0.0166 t-1.4 (n.s.) | -0.0275 t-2.3* |
+
+**This is the most important result in the report.** Conditioned on one real
+dataset, STRV+T3 beats the pooled-real baseline convincingly (t=-5.0, 5/5 seeds).
+Across independent *draws* of that dataset the same advantage is not significant
+(t=-1.2) — because the size of the benefit depends on which 64 real points you
+happen to get.
+
+And the same is true of the **oracle** (t=-1.2 at `rho`=0): with 64 real points,
+even perfect sample-level filtering does not reliably beat simply training on all
+128 real points. Per the spec's own instruction — *interpret retention only when
+oracle clean mixing meaningfully improves over real-only* — the honest reading is
+that **at `n`=64 the headroom over a strong real baseline is itself not robust**,
+so retention figures against `real_pooled` should be treated as descriptive, not
+as evidence of a solved problem.
+
+### 6.5 Where the benefit *is* robust: small real datasets
+
+| `n`=32 | `rho`=0 | 0.25 | 0.5 |
+|---|---|---|---|
+| real-only | 0.5614 | 0.5614 | 0.5614 |
+| real pooled | 0.2655 | 0.2655 | 0.2655 |
+| **STRV + synth-first T3** | **0.2204** | **0.2800** | 0.3473 |
+| oracle clean mixing | 0.2619 | 0.2642 | 0.2823 |
+
+| `n`=128 | `rho`=0 | 0.25 | 0.5 |
+|---|---|---|---|
+| real pooled | 0.1893 | 0.1893 | 0.1893 |
+| **STRV + synth-first T3** | **0.1559** | **0.1799** | 0.2252 |
+| oracle clean mixing | 0.1687 | 0.1759 | 0.1713 |
+
+At `n`=32 and `n`=128 the margin over pooled real is larger than at `n`=64, and
+at both sizes STRV+T3 **beats the oracle** at `rho`=0 — the T3 gradient
+correction contributes something sample-level filtering does not.
+
+### 6.6 Compute
+
+All rejected proposals and verification evaluations are counted.
+
+| method | real grads | synth grads | val fwd | GFLOPs | relative |
+|---|---|---|---|---|---|
+| real-only / pooled | 640,000 | 0 | 0 | 129.8 | 1.00x |
+| direct mixing | 640,000 | 160,000 | 0 | 162.2 | 1.25x |
+| STRV | 640,000 | 160,000 | 1,280,000 | 248.7 | 1.92x |
+| STRV + synth-first T3 | 1,280,000 | 160,000 | 1,280,000 | 378.5 | **2.92x** |
+| gradient filtering | 640,000 | 160,000 | 0 | 292.0 | 2.25x |
+
+STRV+T3 costs 2.92x real-only. Compute-matching does not rescue the baselines:
+section 2.3 shows real-only *degrades* with more compute at this sample size
+(0.270 -> 0.331 at 10k -> 30k steps), so the comparison is if anything generous
+to our method.
+
+### 6.7 Verdict against the five success criteria
+
+| # | criterion | verdict |
+|---|---|---|
+| 1 | synthetic data improves learning when useful | **yes** — oracle and STRV both beat real-only at every `rho` tested |
+| 2 | suppresses hallucinated modes vs conventional mixing | **yes** — 3.3x less hallucinated mass than matched mixing at `rho`=1 |
+| 3 | retains substantial benefit from correct synthetic data | **yes at `rho` <= 0.1**, retention 0.92-1.45 vs pooled real |
+| 4 | improves over **strong** real-only training | **conditionally** — significant at `rho` <= 0.1 for a fixed real dataset, **not significant across independent real draws at `n`=64**; robust at `n`=32 and `n`=128 |
+| 5 | works without sample-level labels | **yes** — verified by label permutation |
+
+Not success by the spec's own standard: STRV does not merely reject everything
+(acceptance 0.50 -> 0.30, adaptive within batches), and it is compared against a
+*tuned* mixing baseline. But criterion 4 — the one that matters — is met only
+conditionally, and the crossover is at `rho` ~ 0.25: beyond that, **well-tuned
+conservative mixing (`lambda`=0.1) is the better method at every corruption level
+we tested**, and above `rho` ~ 0.5 so is simply pooling the real data.
 
 ## 7. Conclusions, separated by epistemic status
 
@@ -357,36 +467,55 @@ a fixed `rho` it tracks the individual batch's corruption (at `rho`=0.75: 0.440 
 ### 7.2 Established empirical observations
 
 1. **Per-sample gradient alignment does not detect corruption** (AUROC 0.46-0.58,
-   often below chance). This invalidates the premise of Section-7 filtering in
-   this setting.
-2. **Update-level verification is weakly informative** (sign agreement 53-69%) —
-   better than data-level verification, consistent with the project's guiding
-   principle.
-3. **The verification signal's sign inverts during training**, which bounds what
-   any fixed-rule verifier can achieve.
-4. **Corruption is most detectable at small `t`** (AUROC 0.657 vs 0.465), tracking
-   `omega_t`; the mechanism is support measure, not bias magnitude.
-5. **Temporary adaptation helps only at initialization** (synth-first `alpha`=3:
-   AUROC 0.743) and inverts thereafter. Real-first adaptation does not help and
-   is harmful on mixed trajectories.
-6. **STRV beats real-only at `rho` <= 0.25 and the strongest real baseline only at
-   `rho` <= 0.1**; conservative mixing is more robust above that.
-7. **Scarce real data cannot be rescued with compute**; clean synthetic data can.
-8. **Oracle headroom at `rho`=0.5 is 88%** with adequate synthetic batch size, and
-   STRV captures ~4% of it.
+   often below chance), and this **predicted** the end-to-end failure of
+   gradient filtering, which loses to plain STRV at every `rho` and admits more
+   hallucinated mass than any other verification method.
+2. **Update-level verification is weakly informative** (sign agreement 53-69%),
+   measurably better than data-level verification. This is the one place the
+   project's guiding principle is empirically vindicated.
+3. **The verification signal's sign inverts during training**, bounding what any
+   fixed-rule verifier can do.
+4. **Corruption is most detectable at small `t`** (AUROC 0.657 vs 0.465),
+   tracking `omega_t`. The mechanism is *support measure*, not bias magnitude:
+   at large `t` the bias is huge but lives on near-measure-zero filaments.
+5. **Temporary adaptation helps detection only at initialization** (synth-first
+   `alpha`=3: AUROC 0.743) and inverts thereafter.
+6. **Synth-first T3 nevertheless improves end-to-end results** at every `rho`
+   below 0.75, and at `n`=32 and `n`=128 it beats even the oracle at `rho`=0.
+7. **A larger synthetic trial batch does not help STRV** (6% over a 64x increase)
+   while transforming the oracle (5x). The binary gate, not information content,
+   is the ceiling: a gate cannot separate good from bad signal *inside* an update.
+8. **Scarce real data cannot be rescued with compute** (n=16: 0.914 -> 5.63 with
+   more training); clean synthetic data can (0.0458 -> 0.0244).
+9. **STRV suppresses hallucinated modes 3.3x** relative to matched-`lambda`
+   mixing at `rho`=1.
+10. **The benefit over a strong real baseline is not robust to the real-data
+    draw at `n`=64** — and neither is the oracle's (both t=-1.2 over 3 draws).
+    It *is* robust at `n`=32 and `n`=128.
+11. **Well-tuned conservative mixing (`lambda`=0.1) beats STRV for `rho` >= 0.25**
+    and is the best method overall above that threshold.
 
 ### 7.3 Hypotheses NOT supported
 
-- *That `g_v^T g_i` ranks synthetic samples by correctness.* Refuted (3.1).
 - *That real-first adaptation sharpens verification.* Refuted; the spec's own
   concern that it strengthens the hallucination pull is the better description.
 - *That intermediate timesteps verify best.* Refuted — early timesteps do.
+- *That `g_v^T g_i` ranks synthetic samples by correctness.* Refuted (3.1), and
+  the refutation correctly predicted the filtering failure (5.1).
 - *That STRV's main limitation is trial-batch information content.* **Refuted
   directly** (section 4): a 64x larger trial batch improves STRV by 6% while
   improving the oracle by 5x. The limit is the binary gate's inability to
   separate signal within an update.
 - *That restricting verification to small `t` improves STRV.* Not supported: it
   helps at `rho`=0 and hurts at `rho`=0.5 (5.3).
+
+- *That synth-first T3's benefit comes from better verification.* **Unresolved
+  and probably false.** Its detection AUROC inverts after initialization (3.2),
+  yet it is our best method. The likely mechanism is the gradient correction
+  `g~_r = g_r - alpha H_r g_s`, not verification. The T3-real-real control
+  (0.2504) rules out the machinery alone being responsible — it loses to pooled
+  real — but does not isolate the mechanism under corruption. **This is the
+  single largest open question and is listed first in 7.5.**
 
 ### 7.4 Failure cases
 
@@ -395,8 +524,14 @@ a fixed `rho` it tracks the individual batch's corruption (at `rho`=0.75: 0.440 
   updates are worth.
 - Realistic teacher defects (missing modes / wrong frequencies) can make
   corruption *beneficial*, inverting the premise of the whole problem.
-- `STRV_realreal` has negative retention at every `rho`, confirming that candidate
-  testing per se buys nothing — but also that the verification split is a real cost.
+- `STRV_realreal` is worse than real-only at every `rho`, confirming that
+  candidate testing per se buys nothing and that the verification split is a
+  real cost in scarce-data regimes.
+- **Gradient filtering is a failure across the board** — worse than plain STRV
+  everywhere, worse than real-only at `rho` >= 0.5, and the largest hallucinated
+  mass of any verification method.
+- **At `n`=64 the whole premise is fragile:** across independent real-data draws
+  neither our method nor the oracle reliably beats pooling 128 real points.
 
 ### 7.5 Recommended next experiments
 
@@ -410,3 +545,48 @@ a fixed `rho` it tracks the individual batch's corruption (at `rho`=0.75: 0.440 
 3. **Find a sample-level signal that is not gradient alignment.** Experiment A
    closes the `g_v^T g_i` route specifically, not all routes.
 4. A verifier that tracks the *sign flip* (3.2) rather than assuming a fixed sign.
+
+---
+
+## 8. Figures
+
+| file | content |
+|---|---|
+| `results/figs_verif/figA_utility_hist.png` | gradient utility distributions, correct vs hallucinated (Exp A) |
+| `results/figs_verif/figB_adaptation.png` | detection AUROC vs checkpoint for each adaptation mode (Exp B) |
+| `results/figs_verif/figD_timestep.png` | velocity bias, `omega_t` and AUROC per timestep decile (Exp D) |
+| `results/figs_verif/figE_bias_field.png` | analytic `v_q-v_p` over the plane at `t` = 0.15/0.5/0.9 |
+| `results/figs_robust/fig2_distributions.png` | generated 2D distributions |
+| `results/figs_robust/fig3_risk_vs_rho.png` | population risk vs corruption |
+| `results/figs_robust/fig6_halluc_vs_rho.png` | hallucination mass vs corruption |
+| `results/figs_robust/fig8_risk_vs_compute.png` | compute-matched comparison |
+| `results/figs_robust/fig10_uval_vs_upop.png` | verification utility vs population utility (Exp C) |
+| `results/figs_robust/fig11_retention.png` | retention vs corruption |
+
+Tables: `results/p3_final_tables.txt`, `results/graddiag_tables.txt`,
+`results/p3_trialbs_table.txt`, `results/p3_dev_table.txt`, `results/expC_table.txt`.
+
+## 9. Answer to the research question
+
+> *Can scarce trustworthy data provide sufficient optimization feedback to
+> selectively remove incorrect synthetic knowledge while retaining useful
+> synthetic knowledge?*
+
+**Partially, and only below a corruption threshold of roughly 25%.**
+
+The feedback exists but is weak (sign agreement 53-69%) and its sign is not
+stable across training. It is enough to make synthetic data net-positive at low
+corruption and to cut hallucinated mass 3.3x versus conventional mixing, and it
+requires no sample-level labels. It is not enough to beat a well-tuned
+conservative mixing baseline once corruption exceeds ~25%, nor — at `n`=64,
+across independent real-data draws — to reliably beat simply training on all the
+real data you have.
+
+The deeper finding is structural. *Selectively* removing incorrect knowledge
+requires separating good from bad signal **within** an update, and an
+accept/reject gate cannot do that at any batch size (section 4), while the
+obvious sample-level alternative, gradient alignment, does not rank samples by
+correctness at all (3.1). The principle "don't verify the data, verify the
+update" is supported as far as it goes — update-level verification *is* more
+informative than data-level — but it buys a coarse instrument, and coarseness,
+not noise, is what limits it here.

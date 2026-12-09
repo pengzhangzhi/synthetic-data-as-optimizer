@@ -166,7 +166,8 @@ def run(cfg: Config, verbose: bool = True) -> Dict:
                extras=method.extras(),
                covered=data.covered_modes.tolist(), missing=data.missing_modes.tolist())
     os.makedirs(cfg.out, exist_ok=True)
-    name = f"{cfg.method}{cfg.tag}_s{cfg.seed}"
+    name = (f"{cfg.method}{cfg.tag}"
+            f"_n{cfg.n_real_train}_d{cfg.data_seed}_s{cfg.seed}")
     with open(os.path.join(cfg.out, name + ".json"), "w") as f:
         json.dump(res, f)
     torch.save(dict(theta=method.theta.cpu(), config=asdict(cfg)),
